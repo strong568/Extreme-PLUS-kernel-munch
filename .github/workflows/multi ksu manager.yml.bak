@@ -1,0 +1,509 @@
+name: 📲 Publish Multi KernelSU Managers to Release & Artifacts
+
+on:
+  workflow_dispatch: # Kích hoạt thủ công
+
+permissions:
+  contents: write # Quyền tạo Release
+  actions: read   # Quyền đọc GitHub Actions Artifacts
+
+jobs:
+  publish_manager:
+    name: "Fetch, Archive & Release All Managers"
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: "Checkout repository"
+        uses: actions/checkout@v4
+
+      - name: "🔍 Fetch Latest Manager APKs"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p apk_output
+          REPOS=(
+            "rsuntk/KernelSU"
+            "tiann/KernelSU"
+            "Baka-SU/BakaSU"
+            "SukiSU-Ultra/SukiSU-Ultra"
+            "backslashxx/KernelSU"
+            "KernelSU-Next/KernelSU-Next"
+            "midori01/KernelSU"
+            "LyraVoid/FinaSU"
+          )
+
+          COUNT=0
+
+          # ----------------------------------------------------
+          # 1. Quét Releases từ các repo GitHub thông thường
+          # ----------------------------------------------------
+          for repo in "${REPOS[@]}"; do
+            echo "========================================"
+            echo "[*] Processing Release: $repo"
+            OWNER="${repo%%/*}"
+            
+            API_URL="https://api.github.com/repos/${repo}/releases"
+            DATA=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" "$API_URL")
+
+            # Xử lý tách riêng BakaSU và ReSukiSU nếu ở repo Baka-SU/BakaSU
+            if [[ "$repo" == "Baka-SU/BakaSU" ]]; then
+              BAKA_REL_URL=$(echo "$DATA" | jq -r '
+                [ .[].assets[]? | select(.name | test("bakasu.*\\.apk$"; "i")) ] | first | .browser_download_url // empty
+              ')
+              BAKA_REL_NAME=$(echo "$DATA" | jq -r '
+                [ .[].assets[]? | select(.name | test("bakasu.*\\.apk$"; "i")) ] | first | .name // empty
+              ')
+
+              RESUKI_REL_URL=$(echo "$DATA" | jq -r '
+                [ .[].assets[]? | select(.name | test("resuki.*\\.apk$|ksu.*\\.apk$"; "i")) ] | first | .browser_download_url // empty
+              ')
+              RESUKI_REL_NAME=$(echo "$DATA" | jq -r '
+                [ .[].assets[]? | select(.name | test("resuki.*\\.apk$|ksu.*\\.apk$"; "i")) ] | first | .name // empty
+              ')
+
+              if [ -n "$BAKA_REL_URL" ]; then
+                echo "⬇️ Downloading: Release_BakaSU_${BAKA_REL_NAME}"
+                curl -fLSs -o "apk_output/Release_BakaSU_${BAKA_REL_NAME}" "$BAKA_REL_URL"
+                COUNT=$((COUNT + 1))
+              fi
+
+              if [ -n "$RESUKI_REL_URL" ]; then
+                echo "⬇️ Downloading: Release_ReSukiSU_${RESUKI_REL_NAME}"
+                curl -fLSs -o "apk_output/Release_ReSukiSU_${RESUKI_REL_NAME}" "$RESUKI_REL_URL"
+                COUNT=$((COUNT + 1))
+              fi
+
+              # Fallback nếu tên release asset không chứa tiền tố cụ thể
+              if [ -z "$BAKA_REL_URL" ] && [ -z "$RESUKI_REL_URL" ]; then
+                GENERIC_APK=$(echo "$DATA" | jq -r '
+                  [ .[].assets[]? | select(.name | test("arm64.*\\.apk$|\\.apk$"; "i")) ] | first // empty
+                ')
+                GEN_URL=$(echo "$GENERIC_APK" | jq -r '.browser_download_url // empty')
+                GEN_NAME=$(echo "$GENERIC_APK" | jq -r '.name // empty')
+                if [ -n "$GEN_URL" ]; then
+                  echo "⬇️ Downloading generic BakaSU release: $GEN_NAME"
+                  curl -fLSs -o "apk_output/Release_${GEN_NAME}" "$GEN_URL"
+                  COUNT=$((COUNT + 1))
+                fi
+              fi
+              continue
+            fi
+
+            # Ưu tiên arm64-v8a cho POCO F4, fallback về universal hoặc apk bất kỳ
+            ASSET_INFO=$(echo "$DATA" | jq -r '
+              [ .[] | {
+                  tag: .tag_name, 
+                  asset: (
+                    (.assets[]? | select(.name | test("arm64-v8a.*\\.apk$"; "i"))) //
+                    (.assets[]? | select(.name | test("universal.*\\.apk$"; "i"))) //
+                    (.assets[]? | select(.name | test("\\.apk$"; "i")))
+                  )
+                } 
+              ] | map(select(.asset != null)) | first // empty
+            ')
+
+            APK_URL=$(echo "$ASSET_INFO" | jq -r '.asset.browser_download_url // empty')
+            RAW_FILE_NAME=$(echo "$ASSET_INFO" | jq -r '.asset.name // empty')
+            VERSION_TAG=$(echo "$ASSET_INFO" | jq -r '.tag // empty')
+
+            if [ -n "$APK_URL" ]; then
+              if [[ "$repo" == "SukiSU-Ultra/SukiSU-Ultra" ]]; then
+                FILE_NAME="Release_SukiSU_${RAW_FILE_NAME}"
+              elif [[ "$repo" == "KernelSU-Next/KernelSU-Next" ]]; then
+                FILE_NAME="KernelSU_Next_Manager_${VERSION_TAG}.apk"
+              elif [[ "$repo" == "midori01/KernelSU" ]]; then
+                FILE_NAME="Release_midori01_${RAW_FILE_NAME}"
+              elif [[ "$repo" == "LyraVoid/FinaSU" ]]; then
+                FILE_NAME="Release_FinaSU_${RAW_FILE_NAME}"
+              else
+                FILE_NAME="${OWNER}_Manager_${VERSION_TAG}.apk"
+              fi
+
+              echo "⬇️ Downloading: $FILE_NAME"
+              echo "    URL: $APK_URL"
+              curl -fLSs -o "apk_output/$FILE_NAME" "$APK_URL" || wget -q -O "apk_output/$FILE_NAME" "$APK_URL"
+
+              if [ -s "apk_output/$FILE_NAME" ]; then
+                echo "✅ Saved: apk_output/$FILE_NAME"
+                COUNT=$((COUNT + 1))
+              fi
+            else
+              echo "⚠️ No APK asset found in Release of $repo"
+            fi
+          done
+
+          # ----------------------------------------------------
+          # 2. Lấy APK Action từ Baka-SU/BakaSU (BakaSU, ReSukiSU, Spoofed)
+          # ----------------------------------------------------
+          echo "========================================"
+          echo "[*] Fetching Actions Runs from Baka-SU/BakaSU (Success & Main branch only)..."
+
+          BAKA_RUNS_JSON=$(curl -sL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/Baka-SU/BakaSU/actions/runs?status=completed&conclusion=success&branch=main&per_page=30")
+
+          FOUND_BAKA=0
+          FOUND_RESUKI=0
+          FOUND_SPOOFED=0
+
+          for RUN_ID in $(echo "$BAKA_RUNS_JSON" | jq -r '.workflow_runs[]? | select(.event != "pull_request") | .id'); do
+            [ "$FOUND_BAKA" -eq 1 ] && [ "$FOUND_RESUKI" -eq 1 ] && [ "$FOUND_SPOOFED" -eq 1 ] && break
+            [ -z "$RUN_ID" ] || [ "$RUN_ID" == "null" ] && continue
+            
+            echo "[*] Checking BakaSU Run ID: $RUN_ID"
+            ART_JSON=$(curl -sL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/Baka-SU/BakaSU/actions/runs/${RUN_ID}/artifacts")
+
+            for b64 in $(echo "$ART_JSON" | jq -r '.artifacts[]? | @base64'); do
+              [ -z "$b64" ] && continue
+              _decoded=$(echo "$b64" | base64 --decode)
+              ART_NAME=$(echo "$_decoded" | jq -r '.name // empty')
+              ART_URL=$(echo "$_decoded" | jq -r '.archive_download_url // empty')
+              
+              [ -z "$ART_URL" ] && continue
+              
+              IS_SPOOFED=0
+              IS_RESUKI=0
+              IS_NORMAL=0
+              
+              if echo "$ART_NAME" | grep -qi "spoof"; then
+                [ "$FOUND_SPOOFED" -eq 1 ] && continue
+                IS_SPOOFED=1
+              elif echo "$ART_NAME" | grep -qi "resuki"; then
+                [ "$FOUND_RESUKI" -eq 1 ] && continue
+                IS_RESUKI=1
+              elif echo "$ART_NAME" | grep -qiE "manager|apk"; then
+                [ "$FOUND_BAKA" -eq 1 ] && continue
+                IS_NORMAL=1
+              else
+                continue
+              fi
+              
+              TMP_ZIP="temp_bakasu_$$.zip"
+              TMP_DIR="ext_bakasu_$$"
+              
+              curl -fLSs -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -o "$TMP_ZIP" "$ART_URL"
+              
+              if [ -s "$TMP_ZIP" ]; then
+                mkdir -p "$TMP_DIR"
+                unzip -q -o "$TMP_ZIP" -d "$TMP_DIR/"
+
+                TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | grep -v -i "\.pr" | grep -i "arm64-v8a-release" | head -n 1)
+                [ -z "$TARGET_APK" ] && TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | grep -v -i "\.pr" | grep -i "arm64.*release" | head -n 1)
+                [ -z "$TARGET_APK" ] && TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | grep -v -i "\.pr" | head -n 1)
+                
+                if [ -n "$TARGET_APK" ]; then
+                  RAW_NAME=$(basename "$TARGET_APK")
+                  
+                  if [ "$IS_SPOOFED" -eq 1 ]; then
+                    cp "$TARGET_APK" "apk_output/Action_Spoofed_BakaSU_${RAW_NAME}"
+                    echo "✅ Saved Spoofed BakaSU: apk_output/Action_Spoofed_BakaSU_${RAW_NAME}"
+                    FOUND_SPOOFED=1
+                  elif [ "$IS_RESUKI" -eq 1 ]; then
+                    cp "$TARGET_APK" "apk_output/Action_ReSukiSU_${RAW_NAME}"
+                    echo "✅ Saved ReSukiSU: apk_output/Action_ReSukiSU_${RAW_NAME}"
+                    FOUND_RESUKI=1
+                  elif [ "$IS_NORMAL" -eq 1 ]; then
+                    if echo "$RAW_NAME" | grep -qi "resuki"; then
+                      if [ "$FOUND_RESUKI" -eq 0 ]; then
+                        cp "$TARGET_APK" "apk_output/Action_ReSukiSU_${RAW_NAME}"
+                        echo "✅ Saved ReSukiSU (fallback): apk_output/Action_ReSukiSU_${RAW_NAME}"
+                        FOUND_RESUKI=1
+                      fi
+                    else
+                      cp "$TARGET_APK" "apk_output/Action_BakaSU_${RAW_NAME}"
+                      echo "✅ Saved BakaSU: apk_output/Action_BakaSU_${RAW_NAME}"
+                      FOUND_BAKA=1
+                    fi
+                  fi
+                fi
+                rm -rf "$TMP_DIR"
+              fi
+              rm -f "$TMP_ZIP"
+            done
+          done
+
+          # ----------------------------------------------------
+          # 3. Lấy APK mới nhất từ SukiSU-Ultra Actions Artifacts (Chỉ ARM64)
+          # ----------------------------------------------------
+          echo "========================================"
+          echo "[*] Fetching latest artifact from SukiSU-Ultra/SukiSU-Ultra actions..."
+
+          SUKI_RUN_ID=$(curl -sL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/SukiSU-Ultra/SukiSU-Ultra/actions/runs?status=completed&conclusion=success&per_page=5" \
+            | jq -r '
+              ( [ .workflow_runs[] | select(.name | test("build|manager|ci"; "i")) | .id ] | first ) //
+              .workflow_runs[0].id // empty
+            ')
+
+          if [ -n "$SUKI_RUN_ID" ]; then
+            echo "[*] Target SukiSU-Ultra Run ID: $SUKI_RUN_ID"
+
+            SUKI_ARTIFACTS=$(curl -sL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/SukiSU-Ultra/SukiSU-Ultra/actions/runs/${SUKI_RUN_ID}/artifacts")
+
+            SUKI_DL_URL=$(echo "$SUKI_ARTIFACTS" | jq -r '
+              [ .artifacts[] | select(.name | test("manager|apk|sukisu"; "i")) ] | first | .archive_download_url // empty
+            ')
+
+            if [ -n "$SUKI_DL_URL" ]; then
+              echo "[*] Downloading SukiSU-Ultra artifact..."
+              curl -fLSs \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                -o "sukisu_temp.zip" \
+                "$SUKI_DL_URL"
+
+              if [ -s "sukisu_temp.zip" ]; then
+                mkdir -p sukisu_extracted
+                unzip -q -o "sukisu_temp.zip" -d sukisu_extracted/
+
+                FOUND_SUKI_APK=$(find sukisu_extracted -type f -name "*.apk" | grep -iE "arm64-v8a|arm64" | head -n 1)
+                [ -z "$FOUND_SUKI_APK" ] && FOUND_SUKI_APK=$(find sukisu_extracted -type f -name "*.apk" | head -n 1)
+
+                if [ -n "$FOUND_SUKI_APK" ]; then
+                  ORIGINAL_NAME=$(basename "$FOUND_SUKI_APK")
+                  TARGET_NAME="Action_SukiSU_${ORIGINAL_NAME}"
+                  cp "$FOUND_SUKI_APK" "apk_output/$TARGET_NAME"
+                  echo "✅ Saved SukiSU Action APK (ARM64): apk_output/$TARGET_NAME"
+                else
+                  echo "⚠️ No APK file found inside SukiSU artifact zip"
+                fi
+                rm -rf sukisu_temp.zip sukisu_extracted
+              fi
+            else
+              echo "⚠️ No matching manager/apk artifact in Run ID $SUKI_RUN_ID"
+            fi
+          else
+            echo "⚠️ Could not retrieve any valid workflow runs for SukiSU-Ultra"
+          fi
+
+          # ----------------------------------------------------
+          # 4. Lấy APK mới nhất từ KOWX712 Actions Artifacts
+          # ----------------------------------------------------
+          echo "========================================"
+          echo "[*] Fetching latest artifact from KOWX712/KernelSU actions..."
+
+          KOWX_RUN_ID=$(curl -sL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/KOWX712/KernelSU/actions/runs?status=completed&conclusion=success&per_page=1" \
+            | jq -r '.workflow_runs[0].id // empty')
+
+          if [ -n "$KOWX_RUN_ID" ]; then
+            echo "[*] Found latest successful Run ID: $KOWX_RUN_ID"
+
+            ARTIFACTS_DATA=$(curl -sL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/KOWX712/KernelSU/actions/runs/${KOWX_RUN_ID}/artifacts")
+
+            ARTIFACT_DOWNLOAD_URL=$(echo "$ARTIFACTS_DATA" | jq -r '
+              [ .artifacts[] | select(.name | test("manager|apk"; "i")) ] | first | .archive_download_url // empty
+            ')
+
+            if [ -n "$ARTIFACT_DOWNLOAD_URL" ]; then
+              echo "[*] Downloading KOWX artifact..."
+              curl -fLSs \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                -o "kowx_temp.zip" \
+                "$ARTIFACT_DOWNLOAD_URL"
+
+              if [ -s "kowx_temp.zip" ]; then
+                mkdir -p kowx_extracted
+                unzip -q -o "kowx_temp.zip" -d kowx_extracted/
+                
+                FOUND_KOWX_APK=$(find kowx_extracted -type f -name "*.apk" | grep -i "arm64" | head -n 1)
+                [ -z "$FOUND_KOWX_APK" ] && FOUND_KOWX_APK=$(find kowx_extracted -type f -name "*.apk" | head -n 1)
+
+                if [ -n "$FOUND_KOWX_APK" ]; then
+                  ORIGINAL_NAME=$(basename "$FOUND_KOWX_APK")
+                  TARGET_NAME="KOWX_${ORIGINAL_NAME}"
+                  cp "$FOUND_KOWX_APK" "apk_output/$TARGET_NAME"
+                  echo "✅ Saved KOWX APK: apk_output/$TARGET_NAME"
+                else
+                  echo "⚠️ No APK file found inside KOWX artifact zip"
+                fi
+                rm -rf kowx_temp.zip kowx_extracted
+              else
+                echo "⚠️ Downloaded artifact zip is empty!"
+              fi
+            else
+              echo "⚠️ No artifacts matching 'manager' or 'apk' found in Run ID $KOWX_RUN_ID"
+            fi
+          else
+            echo "⚠️ Could not retrieve any successful runs for KOWX712/KernelSU"
+          fi
+
+          # ----------------------------------------------------
+          # 5. Lấy APK mới nhất từ midori01/KernelSU Actions Artifacts (Chỉ ARM64)
+          # ----------------------------------------------------
+          echo "========================================"
+          echo "[*] Fetching latest artifact from midori01/KernelSU actions..."
+
+          MIDORI_RUN_ID=$(curl -sL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/midori01/KernelSU/actions/runs?status=completed&conclusion=success&per_page=10" \
+            | jq -r '
+              ( [ .workflow_runs[] | select(.name | test("build|manager|ci"; "i")) | .id ] | first ) //
+              .workflow_runs[0].id // empty
+            ')
+
+          if [ -n "$MIDORI_RUN_ID" ]; then
+            echo "[*] Target midori01/KernelSU Run ID: $MIDORI_RUN_ID"
+
+            MIDORI_ARTIFACTS=$(curl -sL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/midori01/KernelSU/actions/runs/${MIDORI_RUN_ID}/artifacts")
+
+            MIDORI_DL_URL=$(echo "$MIDORI_ARTIFACTS" | jq -r '
+              [ .artifacts[] | select(.name | test("manager|apk|ksu"; "i")) ] | first | .archive_download_url // empty
+            ')
+
+            if [ -n "$MIDORI_DL_URL" ]; then
+              echo "[*] Downloading midori01 artifact..."
+              curl -fLSs \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                -o "midori_temp.zip" \
+                "$MIDORI_DL_URL"
+
+              if [ -s "midori_temp.zip" ]; then
+                mkdir -p midori_extracted
+                unzip -q -o "midori_temp.zip" -d midori_extracted/
+
+                FOUND_MIDORI_APK=$(find midori_extracted -type f -name "*.apk" | grep -iE "arm64-v8a|arm64" | head -n 1)
+                [ -z "$FOUND_MIDORI_APK" ] && FOUND_MIDORI_APK=$(find midori_extracted -type f -name "*.apk" | head -n 1)
+
+                if [ -n "$FOUND_MIDORI_APK" ]; then
+                  ORIGINAL_NAME=$(basename "$FOUND_MIDORI_APK")
+                  TARGET_NAME="Action_midori01_${ORIGINAL_NAME}"
+                  cp "$FOUND_MIDORI_APK" "apk_output/$TARGET_NAME"
+                  echo "✅ Saved midori01 Action APK (ARM64): apk_output/$TARGET_NAME"
+                else
+                  echo "⚠️ No APK file found inside midori01 artifact zip"
+                fi
+                rm -rf midori_temp.zip midori_extracted
+              fi
+            else
+              echo "⚠️ No matching manager/apk artifact in Run ID $MIDORI_RUN_ID"
+            fi
+          else
+            echo "⚠️ Could not retrieve any valid workflow runs for midori01/KernelSU"
+          fi
+
+          # ----------------------------------------------------
+          # 6. Lấy APK mới nhất từ LyraVoid/FinaSU Actions Artifacts (Chỉ ARM64)
+          # ----------------------------------------------------
+          echo "========================================"
+          echo "[*] Fetching latest artifact from LyraVoid/FinaSU actions..."
+
+          FINA_RUN_ID=$(curl -sL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/LyraVoid/FinaSU/actions/runs?status=completed&conclusion=success&per_page=10" \
+            | jq -r '
+              ( [ .workflow_runs[] | select(.name | test("build|manager|ci|apk"; "i")) | .id ] | first ) //
+              .workflow_runs[0].id // empty
+            ')
+
+          if [ -n "$FINA_RUN_ID" ]; then
+            echo "[*] Target LyraVoid/FinaSU Run ID: $FINA_RUN_ID"
+
+            FINA_ARTIFACTS=$(curl -sL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/LyraVoid/FinaSU/actions/runs/${FINA_RUN_ID}/artifacts")
+
+            FINA_DL_URL=$(echo "$FINA_ARTIFACTS" | jq -r '
+              [ .artifacts[] | select(.name | test("manager|apk|finasu"; "i")) ] | first | .archive_download_url // empty
+            ')
+
+            if [ -n "$FINA_DL_URL" ]; then
+              echo "[*] Downloading FinaSU artifact..."
+              curl -fLSs \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                -o "finasu_temp.zip" \
+                "$FINA_DL_URL"
+
+              if [ -s "finasu_temp.zip" ]; then
+                mkdir -p finasu_extracted
+                unzip -q -o "finasu_temp.zip" -d finasu_extracted/
+
+                FOUND_FINA_APK=$(find finasu_extracted -type f -name "*.apk" | grep -iE "arm64-v8a|arm64" | head -n 1)
+                [ -z "$FOUND_FINA_APK" ] && FOUND_FINA_APK=$(find finasu_extracted -type f -name "*.apk" | head -n 1)
+
+                if [ -n "$FOUND_FINA_APK" ]; then
+                  ORIGINAL_NAME=$(basename "$FOUND_FINA_APK")
+                  TARGET_NAME="Action_FinaSU_${ORIGINAL_NAME}"
+                  cp "$FOUND_FINA_APK" "apk_output/$TARGET_NAME"
+                  echo "✅ Saved FinaSU Action APK (ARM64): apk_output/$TARGET_NAME"
+                else
+                  echo "⚠️ No APK file found inside FinaSU artifact zip"
+                fi
+                rm -rf finasu_temp.zip finasu_extracted
+              fi
+            else
+              echo "⚠️ No matching manager/apk artifact in Run ID $FINA_RUN_ID"
+            fi
+          else
+            echo "⚠️ Could not retrieve any valid workflow runs for LyraVoid/FinaSU"
+          fi
+
+          # ----------------------------------------------------
+          # 7. Tổng kết số lượng APK
+          # ----------------------------------------------------
+          echo "========================================"
+          COUNT=$(find apk_output -type f -name "*.apk" | wc -l)
+          echo "Total APKs fetched: $COUNT"
+
+          if [ "$COUNT" -eq 0 ]; then
+            echo "❌ No files downloaded!"
+            exit 1
+          fi
+
+          RELEASE_TAG="KSU_Managers_$(date +'%Y%m%d_%H%M%S')"
+          echo "RELEASE_TAG=$RELEASE_TAG" >> $GITHUB_ENV
+
+      - name: "📦 Upload APKs as Action Artifact"
+        uses: actions/upload-artifact@v4
+        with:
+          name: KernelSU_Managers_All
+          path: apk_output/*.apk
+          retention-days: 7
+
+      - name: "🚀 Publish to GitHub Release"
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "KernelSU Managers Bundle (${{ env.RELEASE_TAG }})"
+          body: |
+            ### 📦 KernelSU Managers Collection
+            Tải tự động đầy đủ các biến thể Release và CI (Chỉ ARM64):
+            - **Official:** `tiann/KernelSU`
+            - **Rissu / SuSFS:** `rsuntk/KernelSU`
+            - **BakaSU (Release & CI ARM64):** `Baka-SU/BakaSU`
+            - **BakaSU-PR (CI ARM64):** `Baka-SU/BakaSU`
+            - **ReSukiSU (Release & CI ARM64):** `Baka-SU/BakaSU`
+            - **SukiSU-Ultra (Release & CI ARM64):** `SukiSU-Ultra/SukiSU-Ultra`
+            - **Backslashxx:** `backslashxx/KernelSU`
+            - **Next:** `KernelSU-Next/KernelSU-Next`
+            - **KOWX712:** `KOWX712/KernelSU` (Action Artifact mới nhất)
+            - **Midori01 (Release & CI ARM64):** `midori01/KernelSU`
+            - **FinaSU (Release & CI ARM64):** `LyraVoid/FinaSU`
+          files: apk_output/*.apk
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
