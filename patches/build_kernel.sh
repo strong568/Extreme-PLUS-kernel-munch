@@ -185,46 +185,74 @@ p = "drivers/kernelsu/infra/file_wrapper.c"
 with open(p, "r") as f:
     s = f.read()
 
-ver_hdr = "#include <linux/version.h>\n"
 if "#include <linux/version.h>" not in s:
-    s = ver_hdr + s
+    s = "#include <linux/version.h>\n" + s
 
-# Guard iopoll calls/assignments under LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)
-s = re.sub(
-    r"return\s+orig->f_op->iopoll\s*\(\s*([^,]+)\s*,\s*([^)]+)\s*\)\s*;",
-    r"#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)\n\treturn orig->f_op->iopoll(\1, \2);\n#else\n\treturn -EOPNOTSUPP;\n#endif",
-    s,
-)
+if "#ifndef REMAP_FILE_DEDUP" not in s and "REMAP_FILE_DEDUP" in s:
+    s = s.replace(
+        "#include <linux/version.h>\n",
+        "#include <linux/version.h>\n#ifndef REMAP_FILE_DEDUP\n#define REMAP_FILE_DEDUP (1U << 0)\n#endif\n",
+        1,
+    )
 
+# Replace any iopoll call/assignment when LINUX_VERSION_CODE < 5.1.0
 s = re.sub(
     r"([A-Za-z0-9_>.-]+)\s*=\s*([A-Za-z0-9_>.-]+)\s*\?\s*([A-Za-z0-9_>.-]+)\s*:\s*NULL\s*;",
     r"#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)\n\t\1 = \2 ? \3 : NULL;\n#else\n\t\1 = NULL;\n#endif",
     s,
 )
 
-# Guard remap_file_range / REMAP_FILE_DEDUP block under LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)
-if "REMAP_FILE_DEDUP" in s or "remap_file_range" in s:
-    s = re.sub(
-        r"([ \t]*)if\s*\(\s*remap_flags\s*&\s*REMAP_FILE_DEDUP\s*\)\s*\{.*?\n\1return\s+orig->f_op->remap_file_range\([^;]*\);\s*\n",
-        lambda m: (
-            f"{m.group(1)}#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)\n"
-            + m.group(0)
-            + f"{m.group(1)}#else\n"
-            f"{m.group(1)}\t(void)file_in; (void)pos_in; (void)file_out; (void)pos_out; (void)len; (void)remap_flags;\n"
-            f"{m.group(1)}\treturn -EOPNOTSUPP;\n"
-            f"{m.group(1)}#endif\n"
-        ),
-        s,
-        flags=re.DOTALL,
-    )
+# Guard the enclosing function body whenever remap_file_range is referenced
+lines = s.splitlines(keepends=True)
+out_lines = []
+i = 0
+n = len(lines)
+while i < n:
+    line = lines[i]
+    # Detect function signature line before a "{" line that later uses remap_file_range
+    if ("remap_file_range" not in line) and re.match(r"^[a-zA-Z_][a-zA-Z0-9_*\s]+\([^;]*\)\s*$", line.strip()):
+        sig_start = i
+        j = i + 1
+        found_open = False
+        while j < n and j < i + 6:
+            if "{" in lines[j]:
+                found_open = True
+                break
+            j += 1
+        if found_open:
+            brace_depth = 0
+            k = j
+            has_remap = False
+            while k < n:
+                brace_depth += lines[k].count("{") - lines[k].count("}")
+                if "remap_file_range" in lines[k]:
+                    has_remap = True
+                if brace_depth <= 0 and k > j:
+                    break
+                k += 1
+            if has_remap and brace_depth <= 0:
+                func_name_m = re.search(r"([a-zA-Z_][a-zA-Z0-9_]*)\s*\(", " ".join(x.strip() for x in lines[sig_start:j+1]))
+                fname = func_name_m.group(1) if func_name_m else "ksu_remap_stub"
+                ret_m = re.match(r"^\s*([a-zA-Z0-9_*\s]+?)\s+" + re.escape(fname) + r"\s*\(", " ".join(x.strip() for x in lines[sig_start:j+1]))
+                ret_type = ret_m.group(1).strip() if ret_m else "long"
+                stub_ret = "return 0;" if ret_type == "void" else "return -EOPNOTSUPP;"
+                out_lines.append("#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)\n")
+                out_lines.extend(lines[sig_start:k+1])
+                out_lines.append("#else\n")
+                out_lines.extend(lines[sig_start:j+1])
+                out_lines.append(f"\t{stub_ret}\n}}\n")
+                out_lines.append("#endif\n")
+                i = k + 1
+                continue
+    out_lines.append(line)
+    i += 1
 
 with open(p, "w") as f:
-    f.write(s)
-print("✅ Patched drivers/kernelsu/infra/file_wrapper.c for Linux 4.19 compatibility")
+    f.writelines(out_lines)
+print("✅ Guarded remap_file_range / iopoll in file_wrapper.c for Linux 4.19")
 '
     fi
 }
-
 
 inject_finasu() {
     if find_ksu_kconfig; then
