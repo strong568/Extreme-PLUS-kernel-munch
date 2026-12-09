@@ -159,30 +159,29 @@ cfg_disable_if_exists() {
 # ------------------------------------------
 inject_finasu() {
     if find_ksu_kconfig; then
-        echo "[*] FinaSU source already present (${KSU_KCONFIG}), skipping re-injection..."
-        return 0
-    fi
-
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo "⚡ Injecting LyraVoid/FinaSU (${FINASU_REF}) via kernel/setup.sh..."
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-    rm -rf KernelSU FinaSU drivers/kernelsu
-
-    if [ -n "${FINASU_REF}" ] && [ "${FINASU_REF}" != "latest" ]; then
-        curl -LSs "${FINASU_SETUP_URL}" | bash -s -- "${FINASU_REF}"
+        echo "[*] FinaSU source already present (${KSU_KCONFIG}), ensuring base Kconfig entries..."
     else
-        curl -LSs "${FINASU_SETUP_URL}" | bash -s
-    fi
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo "⚡ Injecting LyraVoid/FinaSU (${FINASU_REF}) via kernel/setup.sh..."
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-    if ! find_ksu_kconfig; then
-        echo "❌ [ERROR] FinaSU setup.sh finished, but drivers/kernelsu/Kconfig was not found!"
-        exit 1
-    fi
+        rm -rf KernelSU FinaSU drivers/kernelsu
 
-    echo "[+] Detected FinaSU Kconfig: ${KSU_KCONFIG}"
-    echo "[*] Available KSU Kconfig symbols:"
-    grep -oE '^[[:space:]]*(menu)?config[[:space:]]+KSU[A-Z0-9_]*' "${KSU_KCONFIG}" | awk '{print "    - " $2}' || true
+        if [ -n "${FINASU_REF}" ] && [ "${FINASU_REF}" != "latest" ]; then
+            curl -LSs "${FINASU_SETUP_URL}" | bash -s -- "${FINASU_REF}"
+        else
+            curl -LSs "${FINASU_SETUP_URL}" | bash -s
+        fi
+
+        if ! find_ksu_kconfig; then
+            echo "❌ [ERROR] FinaSU setup.sh finished, but drivers/kernelsu/Kconfig was not found!"
+            exit 1
+        fi
+
+        echo "[+] Detected FinaSU Kconfig: ${KSU_KCONFIG}"
+        echo "[*] Available KSU Kconfig symbols:"
+        grep -oE '^[[:space:]]*(menu)?config[[:space:]]+KSU[A-Z0-9_]*' "${KSU_KCONFIG}" | awk '{print "    - " $2}' || true
+    fi
 
     cat >> "arch/arm64/configs/${DEFCONFIG}" << 'EOF'
 CONFIG_KSU=y
@@ -486,28 +485,26 @@ build_target_os() {
             cfg_disable_if_exists "${OUT_DIR}/.config" "$dis_sym"
         done
 
+        # Detect hook backend symbols dynamically from FinaSU Kconfig
+        # Disable INLINE hook symbols so Kbuild does not fail on missing fs/exec.c preinit hooks
         local INLINE_HOOK_SYMS=""
-        local TRACEPOINT_HOOK_SYMS=""
+        local NON_INLINE_HOOK_SYMS=""
         if [ -n "$KSU_KCONFIG" ]; then
             INLINE_HOOK_SYMS=$(grep -oE '^[[:space:]]*config[[:space:]]+KSU[A-Z0-9_]*INLINE[A-Z0-9_]*' "$KSU_KCONFIG" | awk '{print $2}' || true)
-            TRACEPOINT_HOOK_SYMS=$(grep -oE '^[[:space:]]*config[[:space:]]+KSU[A-Z0-9_]*(TRACEPOINT|KPROBES)[A-Z0-9_]*' "$KSU_KCONFIG" | awk '{print $2}' || true)
+            NON_INLINE_HOOK_SYMS=$(grep -oE '^[[:space:]]*config[[:space:]]+KSU[A-Z0-9_]*(TRACEPOINT|KPROBES|MANUAL)[A-Z0-9_]*' "$KSU_KCONFIG" | grep -v 'INLINE' | awk '{print $2}' || true)
         fi
+
+        for s in $INLINE_HOOK_SYMS; do
+            cfg_disable_if_exists "${OUT_DIR}/.config" "$s"
+        done
+        for s in $NON_INLINE_HOOK_SYMS; do
+            cfg_enable_if_exists "${OUT_DIR}/.config" "$s"
+        done
+        cfg_enable_if_exists "${OUT_DIR}/.config" "KSU_TRACEPOINT_HOOK"
 
         if [ "$ENABLE_SUSFS" -eq 1 ]; then
             echo "[*] Configuring FinaSU + SuSFS (${SUSFS_VER}) for ${OS_UPPER}..."
             cfg_enable_if_exists "${OUT_DIR}/.config" "KSU_SUSFS"
-
-            if [ -n "$INLINE_HOOK_SYMS" ]; then
-                for s in $TRACEPOINT_HOOK_SYMS; do
-                    cfg_disable_if_exists "${OUT_DIR}/.config" "$s"
-                done
-                for s in $INLINE_HOOK_SYMS; do
-                    cfg_enable_if_exists "${OUT_DIR}/.config" "$s"
-                done
-            else
-                cfg_disable_if_exists "${OUT_DIR}/.config" "KSU_TRACEPOINT_HOOK"
-                cfg_disable_if_exists "${OUT_DIR}/.config" "KSU_MANUAL_HOOK"
-            fi
 
             for sus_sym in \
                 KSU_SUSFS_SUS_PATH \
@@ -527,13 +524,6 @@ build_target_os() {
             done
         else
             echo "[*] Configuring FinaSU Standard Clean (No SuSFS) for ${OS_UPPER}..."
-            for s in $INLINE_HOOK_SYMS; do
-                cfg_disable_if_exists "${OUT_DIR}/.config" "$s"
-            done
-            for s in $TRACEPOINT_HOOK_SYMS; do
-                cfg_enable_if_exists "${OUT_DIR}/.config" "$s"
-            done
-
             cfg_disable_if_exists "${OUT_DIR}/.config" "KSU_SUSFS"
             for sus_sym in \
                 KSU_SUSFS_SUS_PATH \
@@ -650,6 +640,21 @@ build_target_os() {
     rm -f "${OUT_DIR}/include/config/kernel.release"
     make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" olddefconfig
 
+    # Re-enforce non-INLINE hook after olddefconfig in case Kconfig choice selected INLINE
+    if [ "$ENABLE_KSU" -eq 1 ]; then
+        local POST_INLINE_SYMS=""
+        if [ -n "$KSU_KCONFIG" ]; then
+            POST_INLINE_SYMS=$(grep -oE '^[[:space:]]*config[[:space:]]+KSU[A-Z0-9_]*INLINE[A-Z0-9_]*' "$KSU_KCONFIG" | awk '{print $2}' || true)
+        fi
+        if [ -n "$POST_INLINE_SYMS" ]; then
+            for s in $POST_INLINE_SYMS; do
+                scripts/config --file "${OUT_DIR}/.config" -d "$s"
+            done
+            cfg_enable_if_exists "${OUT_DIR}/.config" "KSU_TRACEPOINT_HOOK"
+            make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" olddefconfig
+        fi
+    fi
+
     echo "[*] Effective KSU/SuSFS .config flags for ${OS_UPPER}:"
     grep '^CONFIG_KSU' "${OUT_DIR}/.config" || echo "    (No CONFIG_KSU flags - Pure Clean)"
 
@@ -746,6 +751,13 @@ no_block_display=1;
 . tools/ak3-core.sh;
 
 ui_print " ";
+ui_print " ══════════════════════════════════════════════";
+ui_print "   ______      __                              ";
+ui_print "  / ____/  __ / /_ _____ ___   ____ ___ ___    ";
+ui_print " / __/ | |/_// __// ___// _ \\ / __ '__// _ \\   ";
+ui_print "/ /___ _>  < / /_ / /   /  __// / / / /  __/   ";
+ui_print "\\____//_/|_| \\__//_/    \\___//_/ /_/ / \\___/   ";
+ui_print "                 [ + + ]                       ";
 ui_print " ══════════════════════════════════════════════";
 ui_print "  🏎️  EDITION : BMW Perf (${OS_UPPER})          ";
 ui_print "  📱  DEVICE  : POCO F4 (munch) | ${OS_UPPER}  ";
