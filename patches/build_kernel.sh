@@ -2830,15 +2830,37 @@ build_target_os() {
             -e OVERLAY_FS \
             -e REKERNEL \
             -e REKERNEL_NETWORK \
+            -e INPUT_TOUCHSCREEN \
+            -e TOUCHSCREEN_XIAOMI_TOUCHFEATURE \
+            -e TOUCHSCREEN_COMMON \
+            -e TOUCHSCREEN_FTS \
+            -e TOUCHSCREEN_FOCALTECH_3658U \
             -d LTO_CLANG \
             -e LTO_NONE \
             -d SHADOW_CALL_STACK \
             -d LTO_CLANG_THIN -d CFI_CLANG
+
+        # Preserve all Touchscreen DT2W / Gesture / Wakeup Kconfig symbols on AOSP
+        echo "[*] Preserving Touchscreen DT2W / Gesture / Wakeup configs for AOSP..."
+        TS_DT2W_SYMS=$(grep -rhoE '^[[:space:]]*(menu)?config[[:space:]]+(TOUCHSCREEN|XIAOMI_TOUCH)[A-Z0-9_]*(GESTURE|WAKE|TAP|DT2W|FOD|FEATURE)[A-Z0-9_]*' drivers/input/touchscreen/ 2>/dev/null | awk '{print $2}' | sort -u || true)
+        for ts_sym in $TS_DT2W_SYMS; do
+            scripts/config --file "${OUT_DIR}/.config" -e "$ts_sym"
+            echo "  [+] Enabled  CONFIG_${ts_sym}"
+        done
     fi
 
     scripts/config --file "${OUT_DIR}/.config" --set-str LOCALVERSION "${LOCALVER}" -d LOCALVERSION_AUTO
     rm -f "${OUT_DIR}/include/config/kernel.release"
     make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" olddefconfig
+
+    if [ "$OS" == "aosp" ] && [ -n "${TS_DT2W_SYMS:-}" ]; then
+        for ts_sym in $TS_DT2W_SYMS; do
+            scripts/config --file "${OUT_DIR}/.config" -e "$ts_sym"
+        done
+        make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" olddefconfig
+        echo "[*] Effective AOSP Touchscreen / DT2W .config flags:"
+        grep -E '^CONFIG_(TOUCHSCREEN|XIAOMI_TOUCH)' "${OUT_DIR}/.config" || true
+    fi
 
     if [ "$ENABLE_KSU" -eq 1 ]; then
         local POST_INLINE_SYMS=""
