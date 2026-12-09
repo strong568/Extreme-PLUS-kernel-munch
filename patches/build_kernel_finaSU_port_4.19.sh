@@ -591,6 +591,90 @@ else:
     print("  [*] Kernel tree fs/namespace.c already defines path_mount(); skipping wrapper.")
 
 # ------------------------------------------------------------------
+# 9b. Backport path_umount() into fs/namespace.c (< 5.9)
+# ------------------------------------------------------------------
+has_path_umount = header_contains(["fs/namespace.c"], r"\bint\s+path_umount\s*\(")
+if not has_path_umount and os.path.isfile("fs/namespace.c"):
+    ns_src = read_file("fs/namespace.c")
+    umount_backport = """
+/* 4.19 compat: backport path_umount() for KernelSU / FinaSU */
+static int ksu_can_umount(const struct path *path, int flags)
+{
+\tstruct mount *mnt = real_mount(path->mnt);
+
+\tif (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW))
+\t\treturn -EINVAL;
+\tif (!may_mount())
+\t\treturn -EPERM;
+\tif (path->dentry != path->mnt->mnt_root)
+\t\treturn -EINVAL;
+\tif (!check_mnt(mnt))
+\t\treturn -EINVAL;
+\tif (mnt->mnt.mnt_flags & MNT_LOCKED) /* Check optimistically */
+\t\treturn -EINVAL;
+\tif (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))
+\t\treturn -EPERM;
+\treturn 0;
+}
+
+int path_umount(struct path *path, int flags);
+int path_umount(struct path *path, int flags)
+{
+\tstruct mount *mnt = real_mount(path->mnt);
+\tint ret;
+
+\tret = ksu_can_umount(path, flags);
+\tif (!ret)
+\t\tret = do_umount(mnt, flags);
+
+\t/* we mustn't call path_put() as that would clear mnt_expiry_mark */
+\tdput(path->dentry);
+\tmntput_no_expire(mnt);
+\treturn ret;
+}
+
+"""
+    anchor = re.search(
+        r"^(?:int\s+ksys_umount\s*\([^\n;]*\)\s*\r?\n\{|SYSCALL_DEFINE2\s*\(\s*umount\b)",
+        ns_src,
+        re.MULTILINE,
+    )
+    if anchor:
+        ns_src = ns_src[:anchor.start()] + umount_backport + ns_src[anchor.start():]
+        write_file("fs/namespace.c", ns_src)
+        print("  [+] Backported path_umount() into fs/namespace.c (4.19)")
+    else:
+        print("  [!] Warning: Could not find ksys_umount/SYSCALL_DEFINE2(umount) in fs/namespace.c")
+else:
+    print("  [*] Kernel tree fs/namespace.c already defines path_umount(); skipping backport.")
+
+# ------------------------------------------------------------------
+# 9c. Backport seccomp_filter_release() into kernel/seccomp.c (< 5.11)
+# ------------------------------------------------------------------
+has_seccomp_release = header_contains(["kernel/seccomp.c"], r"\bseccomp_filter_release\s*\(")
+if not has_seccomp_release and os.path.isfile("kernel/seccomp.c"):
+    sec_src = read_file("kernel/seccomp.c")
+    if "ksu_compat419_seccomp_filter_release" not in sec_src:
+        sec_shim = """
+/* ksu_compat419_seccomp_filter_release: Linux < 5.11 uses put_seccomp_filter */
+void seccomp_filter_release(struct task_struct *tsk);
+void seccomp_filter_release(struct task_struct *tsk)
+{
+\tif (!tsk)
+\t\treturn;
+\tput_seccomp_filter(tsk);
+#ifdef CONFIG_SECCOMP_FILTER
+\ttsk->seccomp.filter = NULL;
+#endif
+}
+"""
+        sec_src = sec_src.rstrip() + "\n" + sec_shim
+        write_file("kernel/seccomp.c", sec_src)
+        print("  [+] Backported seccomp_filter_release() into kernel/seccomp.c (4.19)")
+else:
+    print("  [*] Kernel tree kernel/seccomp.c already defines seccomp_filter_release(); skipping backport.")
+
+# ------------------------------------------------------------------
 # 10. Full Linux 4.19 SELinux Port (selinux/sepolicy.h, selinux/sepolicy.c,
 #     selinux/rules.c, feature/selinux_hide.c)
 # ------------------------------------------------------------------
@@ -2693,9 +2777,9 @@ build_target_os() {
     # 8. Fast-Fail Compile Check for FinaSU FIRST (~25s)
     #    Uses -k so if any remaining .c file fails, ALL remaining errors are shown in ONE pass!
     if [ "$ENABLE_KSU" -eq 1 ]; then
-        echo "[*] Fast-check compiling SELinux headers + ALL drivers/kernelsu/ objects first..."
+        echo "[*] Fast-check compiling SELinux headers + fs/namespace.o + kernel/seccomp.o + ALL drivers/kernelsu/ objects first..."
         make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" prepare scripts
-        make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" security/selinux/avc.o
+        make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" security/selinux/avc.o fs/namespace.o kernel/seccomp.o
         make -j"${TOTAL_CORES}" -k "${MAKE_OPTS[@]}" drivers/kernelsu/
         echo "✅ [SUCCESS] drivers/kernelsu/ compiled cleanly!"
     fi
