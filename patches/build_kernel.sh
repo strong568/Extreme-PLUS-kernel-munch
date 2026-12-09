@@ -1,6 +1,6 @@
 #!/bin/bash
 # ==============================================================================
-# EXTREME++ BMW Edition Kernel Build Script (FinaSU Edition)
+# BMW Perf Kernel Build Script (FinaSU Edition)
 # Device: POCO F4 (munch) | Targets: HyperOS 4 / HyperOS & AOSP (Android 13–17)
 # Root Engine: LyraVoid/FinaSU (https://github.com/LyraVoid/FinaSU)
 # ==============================================================================
@@ -67,14 +67,13 @@ export USE_CCACHE=1
 
 TOTAL_CORES=$(nproc --all)
 
-# Auto-detect SuSFS version from kernel tree if not provided by workflow
 if [ -z "${SUSFS_VER:-}" ]; then
     SUSFS_VER=$(grep -rhPo '#define\s+SUSFS_VERSION\s+"\K[^"]+' include/linux/susfs*.h 2>/dev/null | head -n 1 || true)
     SUSFS_VER="${SUSFS_VER:-v2.3.0}"
 fi
 
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "🚀 EXTREME++ BMW Edition Build Engine (FinaSU) Initiated!"
+echo "🚀 BMW Perf Build Engine (FinaSU) Initiated!"
 echo "   Device       : POCO F4 (munch / SM8250-AC)"
 echo "   Root Engine  : FinaSU (${FINASU_REF})"
 echo "   Root Mode    : ${ROOT_MODE}"
@@ -87,7 +86,7 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 # 1. Base Cleanup & Custom Defconfig Tunables
 # ------------------------------------------
 echo "[*] Cleaning previous temporary outputs..."
-rm -rf out out_hyperos out_aosp anykernel anykernel_* EXTREME++*.zip
+rm -rf out out_hyperos out_aosp anykernel anykernel_* BMW_Perf*.zip
 find . -type f \( -name "dtbo.img" -o -name "Image" -o -name "Image.gz" \) -delete
 
 cat >> "arch/arm64/configs/${DEFCONFIG}" << 'EOF'
@@ -185,7 +184,6 @@ inject_finasu() {
     echo "[*] Available KSU Kconfig symbols:"
     grep -oE '^[[:space:]]*(menu)?config[[:space:]]+KSU[A-Z0-9_]*' "${KSU_KCONFIG}" | awk '{print "    - " $2}' || true
 
-    # Base FinaSU + Non-GKI 4.19 dependencies
     cat >> "arch/arm64/configs/${DEFCONFIG}" << 'EOF'
 CONFIG_KSU=y
 CONFIG_KPROBES=y
@@ -217,9 +215,9 @@ EOF
 echo "[+] kona-v2.1-gpu.dtsi set to pure FakeDreamer chipid override"
 
 # ------------------------------------------
-# 5. Inject EXTREME+ Governor (Stock schedutil + EKM profiles)
+# 5. Inject Governor (Stock schedutil + profile layer)
 # ------------------------------------------
-echo "[*] Injecting stock-schedutil-based EXTREME+ Governor into kernel/sched/..."
+echo "[*] Injecting stock-schedutil-based governor into kernel/sched/..."
 if [ -f "cpufreq_extreme_plus.c" ]; then
     cp -f cpufreq_extreme_plus.c kernel/sched/cpufreq_extreme_plus.c
     echo "[+] Copied cpufreq_extreme_plus.c to kernel/sched/"
@@ -236,24 +234,24 @@ with open(path_kconfig, "r") as f:
     text = f.read()
 
 gov_choice = """config CPU_FREQ_DEFAULT_GOV_EXTREME_PLUS
-\tbool "extreme+"
+\tbool "perf"
 \tdepends on SMP
 \tselect CPU_FREQ_GOV_EXTREME_PLUS
 \tselect CPU_FREQ_GOV_PERFORMANCE
 \thelp
-\t  Use the "extreme+" CPUFreq governor by default. It keeps the
-\t  AstideLabs CAF/WALT schedutil algorithm and adds the EKM profile
+\t  Use the "perf" CPUFreq governor by default. It keeps the
+\t  AstideLabs CAF/WALT schedutil algorithm and adds the profile
 \t  ceiling to all three clusters.
 """
 
 gov_def = """config CPU_FREQ_GOV_EXTREME_PLUS
-\tbool "\x27extreme+\x27 cpufreq policy governor"
+\tbool "\x27perf\x27 cpufreq policy governor"
 \tdepends on CPU_FREQ && SMP
 \tselect CPU_FREQ_GOV_SCHEDUTIL
 \tselect CPU_FREQ_GOV_ATTR_SET
 \tselect IRQ_WORK
 \thelp
-\t  Stock AstideLabs CAF/WALT schedutil algorithm with an EKM profile
+\t  Stock AstideLabs CAF/WALT schedutil algorithm with a profile
 \t  layer. Little, Gold and Prime all scale with stock schedutil;
 \t  the selected profile only limits the maximum frequency.
 """
@@ -263,9 +261,9 @@ if "CPU_FREQ_GOV_EXTREME_PLUS" not in text:
     text = text.replace("config CPU_FREQ_GOV_SCHEDUTIL", gov_def + "\nconfig CPU_FREQ_GOV_SCHEDUTIL")
     with open(path_kconfig, "w") as f:
         f.write(text)
-    print("✅ Injected EXTREME+ governor definitions into drivers/cpufreq/Kconfig")
+    print("✅ Injected governor definitions into drivers/cpufreq/Kconfig")
 else:
-    print("ℹ️ EXTREME+ governor already in drivers/cpufreq/Kconfig")
+    print("ℹ️ Governor already in drivers/cpufreq/Kconfig")
 '
 
 # ------------------------------------------
@@ -313,7 +311,6 @@ if [ -f "apply-millet-compat.py" ]; then
     python3 apply-millet-compat.py . || echo "⚠️ Millet patch skipped"
 fi
 
-# Hardening fs/susfs.c against Clang -Wunused warnings
 if [ -f "fs/susfs.c" ]; then
     echo "[*] Hardening fs/susfs.c against Clang -Wunused warnings..."
     python3 -c '
@@ -389,7 +386,6 @@ build_target_os() {
         CROSS_COMPILE_ARM32="${CROSS_COMPILE_ARM32}"
     )
 
-    # Inject matched official FinaSU Manager certificate into build flags if supported
     if [ "$ENABLE_KSU" -eq 1 ] && [ -n "${FINASU_CERT_SIZE}" ] && [ -n "${FINASU_CERT_HASH}" ]; then
         if grep -rq "KSU_EXPECTED_SIZE" drivers/kernelsu/ 2>/dev/null; then
             echo "[*] Passing matched FinaSU cert via KSU_EXPECTED_SIZE=${FINASU_CERT_SIZE}"
@@ -444,7 +440,7 @@ build_target_os() {
             -d ZRAM_DEF_COMP_842
     fi
 
-    # 4. Stock AstideLabs schedutil + EKM profile layer
+    # 4. Stock AstideLabs schedutil + profile layer
     scripts/config --file "${OUT_DIR}/.config" \
         -e CPU_FREQ_GOV_SCHEDUTIL \
         -e CPU_FREQ_GOV_EXTREME_PLUS \
@@ -473,7 +469,6 @@ build_target_os() {
     if [ "$ENABLE_KSU" -eq 1 ]; then
         find_ksu_kconfig || true
 
-        # Core FinaSU + kernel dependencies
         scripts/config --file "${OUT_DIR}/.config" \
             -e KSU \
             -e KPROBES \
@@ -484,7 +479,6 @@ build_target_os() {
             -e OVERLAY_FS \
             -e THREAD_INFO_IN_TASK
 
-        # Enable Dynamic/Multi-Manager support & disable debug bloat if defined in FinaSU Kconfig
         for mgr_sym in KSU_MULTI_MANAGER_SUPPORT KSU_DYNAMIC_MANAGER KSU_DYNAMIC_MANAGER_SUPPORT; do
             cfg_enable_if_exists "${OUT_DIR}/.config" "$mgr_sym"
         done
@@ -492,7 +486,6 @@ build_target_os() {
             cfg_disable_if_exists "${OUT_DIR}/.config" "$dis_sym"
         done
 
-        # Detect hook backend symbols dynamically from FinaSU Kconfig
         local INLINE_HOOK_SYMS=""
         local TRACEPOINT_HOOK_SYMS=""
         if [ -n "$KSU_KCONFIG" ]; then
@@ -504,7 +497,6 @@ build_target_os() {
             echo "[*] Configuring FinaSU + SuSFS (${SUSFS_VER}) for ${OS_UPPER}..."
             cfg_enable_if_exists "${OUT_DIR}/.config" "KSU_SUSFS"
 
-            # Prefer SUSFS Inline hook on ARM64 built-in kernels when available
             if [ -n "$INLINE_HOOK_SYMS" ]; then
                 for s in $TRACEPOINT_HOOK_SYMS; do
                     cfg_disable_if_exists "${OUT_DIR}/.config" "$s"
@@ -517,7 +509,6 @@ build_target_os() {
                 cfg_disable_if_exists "${OUT_DIR}/.config" "KSU_MANUAL_HOOK"
             fi
 
-            # Enable all supported SuSFS stealth sub-features
             for sus_sym in \
                 KSU_SUSFS_SUS_PATH \
                 KSU_SUSFS_SUS_MOUNT \
@@ -536,7 +527,6 @@ build_target_os() {
             done
         else
             echo "[*] Configuring FinaSU Standard Clean (No SuSFS) for ${OS_UPPER}..."
-            # Disable SuSFS layer & inline hook; select Tracepoint/Kprobes hook backend
             for s in $INLINE_HOOK_SYMS; do
                 cfg_disable_if_exists "${OUT_DIR}/.config" "$s"
             done
@@ -573,16 +563,15 @@ build_target_os() {
         sed -i '/CONFIG_KSU/d' "${OUT_DIR}/.config" 2>/dev/null || true
     fi
 
-    # 7. Target-Specific Kernel Subsystems & Settings
-    local LOCALVER
+    # 7. Target-Specific Kernel Subsystems & Settings (Keep LOCALVERSION empty so Makefile EXTRAVERSION="-perf-g<hash>" controls suffix)
+    local LOCALVER=""
     local TITLE
     local ZIP_BASE
 
     if [ "$OS" == "hyperos" ]; then
         echo "[*] Injecting Xiaomi HyperOS / HyperOS 4 Subsystems..."
-        LOCALVER="-Extreme++Gaming-HyperOS-BMW"
-        TITLE="Extreme++Gaming BMW Edition [HyperOS | FinaSU] | POCO F4 (munch)"
-        ZIP_BASE="EXTREME++Gaming_BMW_Edition_HyperOS"
+        TITLE="BMW Perf [HyperOS | FinaSU] | POCO F4 (munch)"
+        ZIP_BASE="BMW_Perf_HyperOS"
 
         scripts/config --file "${OUT_DIR}/.config" \
             --set-str STATIC_USERMODEHELPER_PATH /system/bin/micd \
@@ -620,9 +609,8 @@ build_target_os() {
             -d LTO_CLANG_THIN -d CFI_CLANG
     else
         echo "[*] Injecting Clean AOSP Subsystems (Android 16 & 17 Tested & Verified)..."
-        LOCALVER="-Extreme++Gaming-AOSP-BMW"
-        TITLE="Extreme++Gaming BMW Edition [AOSP | FinaSU] | POCO F4 (munch)"
-        ZIP_BASE="EXTREME++Gaming_BMW_Edition_AOSP"
+        TITLE="BMW Perf [AOSP | FinaSU] | POCO F4 (munch)"
+        ZIP_BASE="BMW_Perf_AOSP"
 
         scripts/config --file "${OUT_DIR}/.config" \
             --set-str STATIC_USERMODEHELPER_PATH "" \
@@ -658,14 +646,13 @@ build_target_os() {
             -d LTO_CLANG_THIN -d CFI_CLANG
     fi
 
-    scripts/config --file "${OUT_DIR}/.config" --set-str LOCALVERSION "${LOCALVER}"
+    scripts/config --file "${OUT_DIR}/.config" --set-str LOCALVERSION "${LOCALVER}" -d LOCALVERSION_AUTO
     rm -f "${OUT_DIR}/include/config/kernel.release"
     make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" olddefconfig
 
     echo "[*] Effective KSU/SuSFS .config flags for ${OS_UPPER}:"
     grep '^CONFIG_KSU' "${OUT_DIR}/.config" || echo "    (No CONFIG_KSU flags - Pure Clean)"
 
-    # Verify ZRAM ZSTD level 3 if patch was applied
     if [ "$HAS_ZRAM_ZSTD_PATCH" -eq 1 ]; then
         if ! grep -q '^CONFIG_ZRAM=y' "${OUT_DIR}/.config" ||
            ! grep -q '^CONFIG_CRYPTO_ZSTD=y' "${OUT_DIR}/.config" ||
@@ -678,10 +665,9 @@ build_target_os() {
         fi
     fi
 
-    # Verify EXTREME+ governor is active default
     if ! grep -q '^CONFIG_CPU_FREQ_GOV_EXTREME_PLUS=y' "${OUT_DIR}/.config" ||
        ! grep -q '^CONFIG_CPU_FREQ_DEFAULT_GOV_EXTREME_PLUS=y' "${OUT_DIR}/.config"; then
-        echo "❌ [ERROR] EXTREME+ is not configured as the active default governor on boot."
+        echo "❌ [ERROR] Governor is not configured as the active default on boot."
         grep '^CONFIG_CPU_FREQ_DEFAULT_GOV' "${OUT_DIR}/.config" || true
         exit 1
     fi
@@ -691,7 +677,7 @@ build_target_os() {
     make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" dtbs dtbo.img dtb
 
     # 9. Compile Master Kernel Image
-    echo "[*] Compiling ${OS_UPPER} Master Kernel Image (3.19 GHz Monster Peak)..."
+    echo "[*] Compiling ${OS_UPPER} Master Kernel Image (3.19 GHz Peak)..."
     make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" Image
 
     if [ ! -f "${OUT_DIR}/arch/arm64/boot/Image" ]; then
@@ -718,7 +704,7 @@ build_target_os() {
 
     cat > "${AK_DIR}/anykernel.sh" << EOF
 ### AnyKernel3 Ramdisk Mod Script
-## EXTREME++ ${OS_UPPER} Kernel for POCO F4 (munch) - BMW Edition (FinaSU)
+## BMW Perf ${OS_UPPER} Kernel for POCO F4 (munch) (FinaSU)
 
 properties() { '
 kernel.string=${TITLE}
@@ -761,17 +747,9 @@ no_block_display=1;
 
 ui_print " ";
 ui_print " ══════════════════════════════════════════════";
-ui_print "   ______      __                              ";
-ui_print "  / ____/  __ / /_ _____ ___   ____ ___ ___    ";
-ui_print " / __/ | |/_// __// ___// _ \\ / __ '__// _ \\   ";
-ui_print "/ /___ _>  < / /_ / /   /  __// / / / /  __/   ";
-ui_print "\\____//_/|_| \\__//_/    \\___//_/ /_/ / \\___/   ";
-ui_print "                 [ + + ]                       ";
-ui_print " ══════════════════════════════════════════════";
-ui_print "  🏎️  EDITION : BMW Gaming Edition (${OS_UPPER}) ";
+ui_print "  🏎️  EDITION : BMW Perf (${OS_UPPER})          ";
 ui_print "  📱  DEVICE  : POCO F4 (munch) | ${OS_UPPER}  ";
-ui_print "  ⚡  CLOCK   : 3.19 GHz Unlocked Monster Peak ";
-ui_print "  🚀  PROFILES: In-Kernel Dynamic Switcher     ";
+ui_print "  ⚡  CLOCK   : 3.19 GHz Peak                  ";
 ui_print "  🛡️  ROOT    : ${ROOT_BANNER} ";
 ui_print " ══════════════════════════════════════════════";
 ui_print " ";
@@ -780,7 +758,7 @@ sleep 1;
 ui_print "  [1/4] ⚡ Extracting & Analyzing Boot Partition...";
 sleep 1;
 dump_boot;
-ui_print "  [1/4] 🚀 Flashing EXTREME++ 3.19 GHz Monster Kernel Image...";
+ui_print "  [1/4] 🚀 Flashing BMW Perf 3.19 GHz Kernel Image...";
 write_boot;
 ui_print "  [1/4] ✅ Boot Image Applied Flawlessly!";
 ui_print " ";
@@ -799,9 +777,9 @@ patch_vbmeta_flag=0;
 
 reset_ak;
 dump_boot;
-ui_print "  [2/4] 🏎️ Writing FakeDreamer Adreno 650 Undervolted DTB...";
+ui_print "  [2/4] 🏎️ Writing Adreno 650 DTB...";
 write_boot;
-ui_print "  [2/4] ✅ DTB & GPU Overclock/Undervolt Table Injected!";
+ui_print "  [2/4] ✅ DTB Injected!";
 ui_print " ";
 sleep 1;
 
@@ -810,8 +788,8 @@ sleep 1;
 mount /data 2>/dev/null
 if [ -d /data/adb ]; then
     ui_print "  [3/4] 🧹 Auto-purging conflicting legacy scripts from /data/adb...";
-    rm -f /data/adb/service.d/00-extreme-performance.sh
-    rm -f /data/adb/post-fs-data.d/00-extreme-props.sh
+    rm -f /data/adb/service.d/00-perf.sh
+    rm -f /data/adb/post-fs-data.d/00-perf-props.sh
 fi
 ui_print "  [3/4] ✅ Subsystems Clean & Verified!";
 ui_print " ";
@@ -821,9 +799,9 @@ ui_print "  [4/4] ✨ Preserving OEM Display Calibrations & Finalizing...";
 sleep 1;
 ui_print " ";
 ui_print " ══════════════════════════════════════════════";
-ui_print "  🎉 Extreme++ Kernel (${OS_UPPER}) Flashed!  ";
+ui_print "  🎉 BMW Perf Kernel (${OS_UPPER}) Flashed!    ";
 ui_print "  🛡️ Root Engine: ${ROOT_BANNER}              ";
-ui_print "  🚀 Reboot and enjoy maximum smoothness!      ";
+ui_print "  🚀 Reboot and enjoy!                         ";
 ui_print " ══════════════════════════════════════════════";
 ui_print " ";
 EOF
@@ -920,6 +898,6 @@ fi
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "🎉 ALL REQUESTED EXTREME++ (FinaSU) BUILDS COMPLETED SUCCESSFULLY!"
+echo "🎉 ALL REQUESTED BMW PERF (FINASU) BUILDS COMPLETED SUCCESSFULLY!"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 exit 0
