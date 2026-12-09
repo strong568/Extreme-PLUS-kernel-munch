@@ -64,6 +64,7 @@ export CROSS_COMPILE_ARM32="arm-linux-gnueabi-"
 export CCACHE_DIR="$HOME/.cache/ccache_mikernel"
 export CCACHE_EXEC=$(command -v ccache)
 export USE_CCACHE=1
+export GIT_TERMINAL_PROMPT=0
 
 TOTAL_CORES=$(nproc --all)
 
@@ -155,103 +156,376 @@ cfg_disable_if_exists() {
 }
 
 # ------------------------------------------
-# 3. FinaSU Setup Function (LyraVoid/FinaSU) & 4.19 Compatibility Patch
+# 3. FinaSU Setup & Comprehensive Linux 4.19 Compatibility Patcher
 # ------------------------------------------
 patch_finasu_419_compat() {
-    # 1. Fix missing MODULE_IMPORT_NS on Linux 4.19
-    if [ -f "drivers/kernelsu/core/init.c" ] && ! grep -rq "MODULE_IMPORT_NS" include/linux/module*.h 2>/dev/null; then
-        python3 -c '
-p = "drivers/kernelsu/core/init.c"
-with open(p, "r") as f:
-    s = f.read()
-macro = "#ifndef MODULE_IMPORT_NS\n#define MODULE_IMPORT_NS(ns)\n#endif\n"
-if "#ifndef MODULE_IMPORT_NS" not in s:
-    if "#include <linux/module.h>" in s:
-        s = s.replace("#include <linux/module.h>", "#include <linux/module.h>\n" + macro, 1)
-    else:
-        s = macro + s
-    with open(p, "w") as f:
-        f.write(s)
-    print("✅ Added MODULE_IMPORT_NS fallback macro to drivers/kernelsu/core/init.c")
-'
+    local KSU_DIR="drivers/kernelsu"
+    [ -d "$KSU_DIR" ] || return 0
+
+    local MARKER="${KSU_DIR}/.compat419_patched"
+    if [ -f "$MARKER" ]; then
+        echo "[*] FinaSU Linux 4.19 compatibility patches already applied, skipping."
+        return 0
     fi
 
-    # 2. Fix Linux 4.19 missing file_operations.iopoll / remap_file_range / REMAP_FILE_DEDUP in file_wrapper.c
-    if [ -f "drivers/kernelsu/infra/file_wrapper.c" ]; then
-        python3 -c '
+    echo "[*] Running comprehensive FinaSU Linux 4.19 compatibility patcher..."
+    python3 - << 'PYEOF'
+import glob
+import os
 import re
 
-p = "drivers/kernelsu/infra/file_wrapper.c"
-with open(p, "r") as f:
-    s = f.read()
+KSU_DIR = os.path.realpath("drivers/kernelsu")
 
-if "#include <linux/version.h>" not in s:
-    s = "#include <linux/version.h>\n" + s
+def read_file(path):
+    with open(path, "r", encoding="utf-8", errors="ignore") as f:
+        return f.read()
 
-if "#ifndef REMAP_FILE_DEDUP" not in s and "REMAP_FILE_DEDUP" in s:
-    s = s.replace(
-        "#include <linux/version.h>\n",
-        "#include <linux/version.h>\n#ifndef REMAP_FILE_DEDUP\n#define REMAP_FILE_DEDUP (1U << 0)\n#endif\n",
-        1,
-    )
+def write_file(path, text):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
 
-# Replace any iopoll call/assignment when LINUX_VERSION_CODE < 5.1.0
-s = re.sub(
-    r"([A-Za-z0-9_>.-]+)\s*=\s*([A-Za-z0-9_>.-]+)\s*\?\s*([A-Za-z0-9_>.-]+)\s*:\s*NULL\s*;",
-    r"#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)\n\t\1 = \2 ? \3 : NULL;\n#else\n\t\1 = NULL;\n#endif",
-    s,
+def header_contains(paths, pattern):
+    rx = re.compile(pattern)
+    for p in paths:
+        if os.path.isfile(p) and rx.search(read_file(p)):
+            return True
+    return False
+
+def iter_ksu_files(exts=(".c", ".h")):
+    for root, _, files in os.walk(KSU_DIR):
+        for fn in files:
+            if fn.endswith(exts):
+                yield os.path.join(root, fn)
+
+# ------------------------------------------------------------------
+# 1. MODULE_IMPORT_NS (missing on Linux < 5.4)
+# ------------------------------------------------------------------
+has_import_ns = header_contains(glob.glob("include/linux/module*.h"), r"\bMODULE_IMPORT_NS\b")
+if not has_import_ns:
+    for fp in iter_ksu_files((".c",)):
+        s = read_file(fp)
+        if "MODULE_IMPORT_NS" in s and "#ifndef MODULE_IMPORT_NS" not in s:
+            macro = "#ifndef MODULE_IMPORT_NS\n#define MODULE_IMPORT_NS(ns)\n#endif\n"
+            if "#include <linux/module.h>" in s:
+                s = s.replace("#include <linux/module.h>", "#include <linux/module.h>\n" + macro, 1)
+            else:
+                s = macro + s
+            write_file(fp, s)
+            print(f"  [+] Added MODULE_IMPORT_NS fallback -> {os.path.relpath(fp)}")
+
+# ------------------------------------------------------------------
+# 2. Missing <linux/minmax.h> (Linux < 5.10) & <uapi/linux/mount.h> (Linux < 5.2)
+# ------------------------------------------------------------------
+has_minmax_h = os.path.isfile("include/linux/minmax.h")
+has_uapi_mount_h = os.path.isfile("include/uapi/linux/mount.h")
+
+for fp in iter_ksu_files((".c", ".h")):
+    s = read_file(fp)
+    orig = s
+    if not has_minmax_h and "<linux/minmax.h>" in s:
+        s = s.replace("#include <linux/minmax.h>", "#include <linux/kernel.h>")
+    if not has_uapi_mount_h and "<uapi/linux/mount.h>" in s:
+        s = s.replace("#include <uapi/linux/mount.h>", "#include <linux/mount.h>")
+    if s != orig:
+        write_file(fp, s)
+        print(f"  [+] Fixed 4.19 header includes -> {os.path.relpath(fp)}")
+
+# ------------------------------------------------------------------
+# 3. Missing TWA_RESUME (Linux < 5.9: task_work_add takes bool)
+# ------------------------------------------------------------------
+has_twa_resume = header_contains(["include/linux/task_work.h"], r"\bTWA_RESUME\b")
+if not has_twa_resume:
+    for fp in iter_ksu_files((".c", ".h")):
+        s = read_file(fp)
+        if "TWA_RESUME" in s and "#ifndef TWA_RESUME" not in s:
+            macro = "#ifndef TWA_RESUME\n#define TWA_RESUME true\n#endif\n"
+            if "#include <linux/task_work.h>" in s:
+                s = s.replace("#include <linux/task_work.h>", "#include <linux/task_work.h>\n" + macro, 1)
+            else:
+                s = macro + s
+            write_file(fp, s)
+            print(f"  [+] Added TWA_RESUME fallback -> {os.path.relpath(fp)}")
+
+# ------------------------------------------------------------------
+# 4. infra/file_wrapper.c: guard missing file_operations.iopoll & remap_file_range
+#    ONLY wraps iopoll & remap_file_range functions and their p->ops.* assignments;
+#    never touches read/write/ioctl/mmap/etc.
+# ------------------------------------------------------------------
+fw_path = os.path.join(KSU_DIR, "infra", "file_wrapper.c")
+if os.path.isfile(fw_path):
+    has_iopoll = header_contains(["include/linux/fs.h"], r"\(\s*\*\s*iopoll\s*\)")
+    has_remap = header_contains(["include/linux/fs.h"], r"\(\s*\*\s*remap_file_range\s*\)")
+    missing_ops = []
+    if not has_iopoll:
+        missing_ops.append("iopoll")
+    if not has_remap:
+        missing_ops.append("remap_file_range")
+
+    if missing_ops:
+        s = read_file(fw_path)
+        if "#include <linux/version.h>" not in s:
+            s = "#include <linux/version.h>\n" + s
+
+        def strip_c_comments_and_strings(src):
+            # Keep same length with spaces for accurate brace/semicolon indexing
+            out = list(src)
+            i, n = 0, len(src)
+            while i < n:
+                if src[i:i+2] == "/*":
+                    j = src.find("*/", i + 2)
+                    j = n if j == -1 else j + 2
+                    for k in range(i, j):
+                        if out[k] != "\n":
+                            out[k] = " "
+                    i = j
+                elif src[i:i+2] == "//":
+                    j = src.find("\n", i + 2)
+                    j = n if j == -1 else j
+                    for k in range(i, j):
+                        out[k] = " "
+                    i = j
+                elif src[i] in ('"', "'"):
+                    q = src[i]
+                    out[i] = " "
+                    i += 1
+                    while i < n:
+                        if src[i] == "\\" and i + 1 < n:
+                            out[i] = " "
+                            if out[i+1] != "\n":
+                                out[i+1] = " "
+                            i += 2
+                            continue
+                        ch = src[i]
+                        if ch != "\n":
+                            out[i] = " "
+                        i += 1
+                        if ch == q:
+                            break
+                else:
+                    i += 1
+            return "".join(out)
+
+        def find_matching_brace(clean, open_pos):
+            depth = 0
+            for idx in range(open_pos, len(clean)):
+                if clean[idx] == "{":
+                    depth += 1
+                elif clean[idx] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return idx
+            return -1
+
+        def wrap_top_level_funcs(src, op_names):
+            clean = strip_c_comments_and_strings(src)
+            # Find top-level '{' ... '}' blocks belonging to functions referencing ->op_name
+            spans = []
+            i, n = 0, len(clean)
+            depth = 0
+            while i < n:
+                ch = clean[i]
+                if ch == "{":
+                    if depth == 0:
+                        end_brace = find_matching_brace(clean, i)
+                        if end_brace != -1:
+                            body = clean[i:end_brace + 1]
+                            if any(re.search(rf"->\s*{op}\s*\(", body) for op in op_names):
+                                # Walk backwards from i to find start of function header
+                                # Stop after previous '}', ';', or preprocessor directive line
+                                start = i - 1
+                                while start > 0:
+                                    if clean[start] in ("}", ";"):
+                                        start += 1
+                                        break
+                                    if clean[start] == "\n":
+                                        # Check if previous line is a preprocessor line
+                                        prev_nl = clean.rfind("\n", 0, start)
+                                        prev_line = src[prev_nl + 1:start].lstrip()
+                                        if prev_line.startswith("#"):
+                                            start += 1
+                                            break
+                                    start -= 1
+                                # Advance past leading blank lines
+                                while start < i and src[start] in (" ", "\t", "\r", "\n"):
+                                    start += 1
+                                # Make sure this is a function (contains '(' before '{') and not a struct/enum
+                                header = clean[start:i]
+                                if "(" in header and ")" in header and not re.search(r"\b(struct|enum|union)\b\s+\w+\s*$", header.strip()):
+                                    spans.append((start, end_brace + 1))
+                            i = end_brace + 1
+                            continue
+                    depth += 1
+                elif ch == "}":
+                    if depth > 0:
+                        depth -= 1
+                i += 1
+
+            for st, en in reversed(spans):
+                block = src[st:en]
+                src = src[:st] + "#if 0 /* 4.19 compat: missing file_operations member */\n" + block + "\n#endif\n" + src[en:]
+            return src, len(spans)
+
+        def wrap_member_assignments(src, op_names):
+            # Wrap ONLY statements whose LHS assigns to .<op> or -><op> (single or multiline ending with ';')
+            count = 0
+            for op in op_names:
+                pat = re.compile(
+                    rf"(^[ \t]*[A-Za-z0-9_>.-]+(?:\.|->){op}\s*=[^;]*;)",
+                    re.MULTILINE,
+                )
+                def repl(m):
+                    nonlocal count
+                    count += 1
+                    return f"#if 0 /* 4.19 compat: no .{op} */\n{m.group(1)}\n#endif"
+                src = pat.sub(repl, src)
+            return src, count
+
+        s, n_funcs = wrap_top_level_funcs(s, missing_ops)
+        s, n_assigns = wrap_member_assignments(s, missing_ops)
+        write_file(fw_path, s)
+        print(f"  [+] Patched infra/file_wrapper.c for 4.19 (missing={missing_ops}, funcs={n_funcs}, assigns={n_assigns})")
+
+# ------------------------------------------------------------------
+# 5. infra/seccomp_cache.c: safe no-op stub when SECCOMP_ARCH_NATIVE_NR is absent (< 5.11)
+#    Prevents both compile error AND unsafe struct seccomp_filter memory corruption on 4.19!
+# ------------------------------------------------------------------
+sc_path = os.path.join(KSU_DIR, "infra", "seccomp_cache.c")
+has_seccomp_cache = header_contains(
+    ["include/linux/seccomp.h", "arch/arm64/include/asm/seccomp.h", "arch/arm/include/asm/seccomp.h"],
+    r"\bSECCOMP_ARCH_NATIVE_NR\b",
 )
-
-# Guard the enclosing function body whenever remap_file_range is referenced
-lines = s.splitlines(keepends=True)
-out_lines = []
-i = 0
-n = len(lines)
-while i < n:
-    line = lines[i]
-    # Detect function signature line before a "{" line that later uses remap_file_range
-    if ("remap_file_range" not in line) and re.match(r"^[a-zA-Z_][a-zA-Z0-9_*\s]+\([^;]*\)\s*$", line.strip()):
-        sig_start = i
-        j = i + 1
-        found_open = False
-        while j < n and j < i + 6:
-            if "{" in lines[j]:
-                found_open = True
-                break
-            j += 1
-        if found_open:
-            brace_depth = 0
-            k = j
-            has_remap = False
-            while k < n:
-                brace_depth += lines[k].count("{") - lines[k].count("}")
-                if "remap_file_range" in lines[k]:
-                    has_remap = True
-                if brace_depth <= 0 and k > j:
-                    break
-                k += 1
-            if has_remap and brace_depth <= 0:
-                func_name_m = re.search(r"([a-zA-Z_][a-zA-Z0-9_]*)\s*\(", " ".join(x.strip() for x in lines[sig_start:j+1]))
-                fname = func_name_m.group(1) if func_name_m else "ksu_remap_stub"
-                ret_m = re.match(r"^\s*([a-zA-Z0-9_*\s]+?)\s+" + re.escape(fname) + r"\s*\(", " ".join(x.strip() for x in lines[sig_start:j+1]))
-                ret_type = ret_m.group(1).strip() if ret_m else "long"
-                stub_ret = "return 0;" if ret_type == "void" else "return -EOPNOTSUPP;"
-                out_lines.append("#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)\n")
-                out_lines.extend(lines[sig_start:k+1])
-                out_lines.append("#else\n")
-                out_lines.extend(lines[sig_start:j+1])
-                out_lines.append(f"\t{stub_ret}\n}}\n")
-                out_lines.append("#endif\n")
-                i = k + 1
+if os.path.isfile(sc_path) and not has_seccomp_cache:
+    sc_src = read_file(sc_path)
+    if "/* 4.19 compat: no seccomp action_cache */" not in sc_src:
+        # Extract non-static function signatures from seccomp_cache.h or seccomp_cache.c
+        sc_hdr = os.path.join(KSU_DIR, "infra", "seccomp_cache.h")
+        proto_src = read_file(sc_hdr) if os.path.isfile(sc_hdr) else sc_src
+        protos = re.findall(
+            r"^\s*(?:extern\s+)?(void|int|bool|long|ssize_t)\s+(ksu_[A-Za-z0-9_]+)\s*\(([^)]*)\)",
+            proto_src,
+            re.MULTILINE,
+        )
+        seen = set()
+        stubs = [
+            "/* 4.19 compat: no seccomp action_cache (Linux < 5.11) */",
+            "#include <linux/version.h>",
+            "#include <linux/seccomp.h>",
+        ]
+        if os.path.isfile(sc_hdr):
+            stubs.append('#include "seccomp_cache.h"')
+        stubs.append("")
+        if not protos:
+            protos = [
+                ("void", "ksu_seccomp_clear_cache", "struct seccomp_filter *filter, int nr"),
+                ("void", "ksu_seccomp_allow_cache", "struct seccomp_filter *filter, int nr"),
+            ]
+        for ret_t, fname, args in protos:
+            if fname in seen:
                 continue
-    out_lines.append(line)
-    i += 1
+            seen.add(fname)
+            args_clean = " ".join(args.split())
+            if ret_t == "void":
+                body = ""
+            elif ret_t == "bool":
+                body = "\treturn false;\n"
+            else:
+                body = "\treturn 0;\n"
+            stubs.append(f"{ret_t} {fname}({args_clean})\n{{\n{body}}}\n")
+        write_file(sc_path, "\n".join(stubs))
+        print(f"  [+] Replaced infra/seccomp_cache.c with safe 4.19 no-op stub ({', '.join(sorted(seen))})")
 
-with open(p, "w") as f:
-    f.writelines(out_lines)
-print("✅ Guarded remap_file_range / iopoll in file_wrapper.c for Linux 4.19")
-'
-    fi
+# ------------------------------------------------------------------
+# 6. manager/pkg_observer.c: adapt fsnotify_ops.handle_inode_event -> handle_event (< 5.9)
+# ------------------------------------------------------------------
+po_path = os.path.join(KSU_DIR, "manager", "pkg_observer.c")
+has_handle_inode_event = header_contains(["include/linux/fsnotify_backend.h"], r"\(\s*\*\s*handle_inode_event\s*\)")
+if os.path.isfile(po_path) and not has_handle_inode_event:
+    po_src = read_file(po_path)
+    if ".handle_inode_event" in po_src and "ksu_handle_event_compat419" not in po_src and ".handle_event" not in po_src:
+        m = re.search(r"\.handle_inode_event\s*=\s*([A-Za-z0-9_]+)\s*,", po_src)
+        if m:
+            orig_fn = m.group(1)
+            # Check how many parameters orig_fn takes (usually 6: mark, mask, inode, dir, file_name, cookie)
+            fn_sig = re.search(rf"\b{re.escape(orig_fn)}\s*\(([^)]*)\)", po_src, re.DOTALL)
+            n_params = len([x for x in fn_sig.group(1).split(",") if x.strip()]) if fn_sig else 6
+            has_obj_type_inode = header_contains(["include/linux/fsnotify_backend.h"], r"\bFSNOTIFY_OBJ_TYPE_INODE\b")
+            mark_expr = "iter_info ? iter_info->marks[FSNOTIFY_OBJ_TYPE_INODE] : NULL" if has_obj_type_inode else "NULL"
+            if n_params == 6:
+                call_expr = f"{orig_fn}(mark, mask, (struct inode *)data, inode, file_name ? &fname : NULL, cookie)"
+            else:
+                call_expr = f"{orig_fn}(inode, mask, (struct inode *)data, file_name ? &fname : NULL, cookie)"
+            adapter = f"""
+/* 4.19 compat: fsnotify_ops uses handle_event instead of handle_inode_event */
+static int ksu_handle_event_compat419(struct fsnotify_group *group,
+\t\t\t\t      struct inode *inode, u32 mask,
+\t\t\t\t      const void *data, int data_type,
+\t\t\t\t      const unsigned char *file_name, u32 cookie,
+\t\t\t\t      struct fsnotify_iter_info *iter_info)
+{{
+\tstruct qstr fname = QSTR_INIT(file_name ? (const char *)file_name : "",
+\t\t\t\t      file_name ? strlen((const char *)file_name) : 0);
+\tstruct fsnotify_mark *mark __maybe_unused = {mark_expr};
+\treturn {call_expr};
+}}
+"""
+            # Insert adapter right before struct fsnotify_ops definition
+            ops_m = re.search(r"static\s+const\s+struct\s+fsnotify_ops\b", po_src)
+            if ops_m:
+                po_src = po_src[:ops_m.start()] + adapter + "\n" + po_src[ops_m.start():]
+                po_src = re.sub(
+                    r"\.handle_inode_event\s*=\s*" + re.escape(orig_fn) + r"\s*,",
+                    ".handle_event = ksu_handle_event_compat419,",
+                    po_src,
+                    count=1,
+                )
+                write_file(po_path, po_src)
+                print(f"  [+] Adapted manager/pkg_observer.c handle_inode_event -> handle_event (4.19)")
+
+# ------------------------------------------------------------------
+# 7. path_mount() fallback if kernel tree did not backport path_mount (< 5.2)
+# ------------------------------------------------------------------
+has_path_mount = header_contains(
+    ["include/linux/fs.h", "fs/internal.h", "include/linux/mount.h"],
+    r"\bpath_mount\s*\(",
+)
+if not has_path_mount:
+    for fp in iter_ksu_files((".c",)):
+        s = read_file(fp)
+        if re.search(r"\bpath_mount\s*\(", s) and "static int path_mount(" not in s:
+            helper = """
+/* 4.19 compat: path_mount wrapper via ksys_mount/do_mount */
+#include <linux/uaccess.h>
+#include <linux/syscalls.h>
+static int path_mount(const char *dev_name, struct path *path,
+\t\t      const char *type_page, unsigned long flags, void *data_page)
+{
+\tchar buf[384] = { 0 };
+\tmm_segment_t old_fs;
+\tchar *real_path;
+\tint ret;
+
+\treal_path = d_path(path, buf, sizeof(buf) - 1);
+\tif (IS_ERR(real_path))
+\t\treturn PTR_ERR(real_path);
+\told_fs = get_fs();
+\tset_fs(KERNEL_DS);
+\tret = ksys_mount((char __user *)dev_name, (char __user *)real_path,
+\t\t\t (char __user *)type_page, flags, (void __user *)data_page);
+\tset_fs(old_fs);
+\treturn ret;
+}
+"""
+            # Insert after last #include line
+            inc_matches = list(re.finditer(r"^#include\s+.*$", s, re.MULTILINE))
+            pos = inc_matches[-1].end() if inc_matches else 0
+            s = s[:pos] + "\n" + helper + "\n" + s[pos:]
+            write_file(fp, s)
+            print(f"  [+] Added path_mount 4.19 wrapper -> {os.path.relpath(fp)}")
+
+print("✅ FinaSU Linux 4.19 compatibility checks complete.")
+PYEOF
+
+    touch "$MARKER"
 }
 
 inject_finasu() {
@@ -432,12 +706,9 @@ fi
 # ------------------------------------------
 echo "[*] Cloning clean AnyKernel3 base template..."
 rm -rf anykernel_template
-if ! git clone --depth=1 https://github.com/AstideLabs/AnyKernel3 -b kona anykernel_template; then
-    echo "[!] Fallback to re-noroi AnyKernel3 (munch)..."
-    if ! git clone --depth=1 https://github.com/re-noroi/anykernel3-test -b munch anykernel_template; then
-        echo "[!] Fallback to osm0sis AnyKernel3..."
-        git clone --depth=1 https://github.com/osm0sis/AnyKernel3 -b master anykernel_template
-    fi
+if ! git clone --depth=1 https://github.com/re-noroi/anykernel3-test -b munch anykernel_template; then
+    echo "[!] Fallback to osm0sis AnyKernel3..."
+    git clone --depth=1 https://github.com/osm0sis/AnyKernel3 -b master anykernel_template
 fi
 rm -rf anykernel_template/.git
 find anykernel_template -type f -name "*.dreamless" -delete
@@ -584,8 +855,6 @@ build_target_os() {
             cfg_disable_if_exists "${OUT_DIR}/.config" "$dis_sym"
         done
 
-        # Detect hook backend symbols dynamically from FinaSU Kconfig
-        # Disable INLINE hook symbols so Kbuild does not fail on missing fs/exec.c preinit hooks
         local INLINE_HOOK_SYMS=""
         local NON_INLINE_HOOK_SYMS=""
         if [ -n "$KSU_KCONFIG" ]; then
@@ -599,7 +868,7 @@ build_target_os() {
         for s in $NON_INLINE_HOOK_SYMS; do
             cfg_enable_if_exists "${OUT_DIR}/.config" "$s"
         done
-        cfg_enable_if_exists "${OUT_DIR}/.config" "KSU_TRACEPOINT_HOOK"
+        cfg_enable_if_exists "${OUT_DIR}/.config" "KSU_HOOK_TRACEPOINT"
 
         if [ "$ENABLE_SUSFS" -eq 1 ]; then
             echo "[*] Configuring FinaSU + SuSFS (${SUSFS_VER}) for ${OS_UPPER}..."
@@ -646,13 +915,15 @@ build_target_os() {
         scripts/config --file "${OUT_DIR}/.config" \
             -d KSU \
             -d KSU_SUSFS \
+            -d KSU_HOOK_TRACEPOINT \
+            -d KSU_HOOK_SUSFS_INLINE \
             -d KSU_TRACEPOINT_HOOK \
             -d KSU_MANUAL_HOOK \
             -d KSU_MULTI_MANAGER_SUPPORT
         sed -i '/CONFIG_KSU/d' "${OUT_DIR}/.config" 2>/dev/null || true
     fi
 
-    # 7. Target-Specific Kernel Subsystems & Settings (Keep LOCALVERSION empty so Makefile EXTRAVERSION="-perf-g<hash>" controls suffix)
+    # 7. Target-Specific Kernel Subsystems & Settings (Keep LOCALVERSION empty -> 4.19.325-perf-g<hash>)
     local LOCALVER=""
     local TITLE
     local ZIP_BASE
@@ -739,7 +1010,6 @@ build_target_os() {
     rm -f "${OUT_DIR}/include/config/kernel.release"
     make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" olddefconfig
 
-    # Re-enforce non-INLINE hook after olddefconfig in case Kconfig choice selected INLINE
     if [ "$ENABLE_KSU" -eq 1 ]; then
         local POST_INLINE_SYMS=""
         if [ -n "$KSU_KCONFIG" ]; then
@@ -749,7 +1019,7 @@ build_target_os() {
             for s in $POST_INLINE_SYMS; do
                 scripts/config --file "${OUT_DIR}/.config" -d "$s"
             done
-            cfg_enable_if_exists "${OUT_DIR}/.config" "KSU_TRACEPOINT_HOOK"
+            cfg_enable_if_exists "${OUT_DIR}/.config" "KSU_HOOK_TRACEPOINT"
             make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" olddefconfig
         fi
     fi
@@ -776,11 +1046,19 @@ build_target_os() {
         exit 1
     fi
 
-    # 8. Compile Master DTB Table & DTBO
+    # 8. Fast-Fail Compile Check for FinaSU FIRST (~20s instead of waiting 10+ mins)
+    if [ "$ENABLE_KSU" -eq 1 ]; then
+        echo "[*] Fast-check compiling drivers/kernelsu/ first..."
+        make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" prepare
+        make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" drivers/kernelsu/
+        echo "✅ [SUCCESS] drivers/kernelsu/ compiled cleanly!"
+    fi
+
+    # 9. Compile Master DTB Table & DTBO
     echo "[*] Compiling ${OS_UPPER} Master DTB Table & DTBO Image..."
     make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" dtbs dtbo.img dtb
 
-    # 9. Compile Master Kernel Image
+    # 10. Compile Master Kernel Image
     echo "[*] Compiling ${OS_UPPER} Master Kernel Image (3.19 GHz Peak)..."
     make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" Image
 
@@ -790,7 +1068,7 @@ build_target_os() {
     fi
     echo "✅ [SUCCESS] ${OS_UPPER} Image compiled successfully ($(du -h "${OUT_DIR}/arch/arm64/boot/Image" | cut -f1))"
 
-    # 10. AnyKernel3 Packaging for Target
+    # 11. AnyKernel3 Packaging for Target
     local AK_DIR="${KERNEL_DIR}/anykernel_${OS}"
     rm -rf "${AK_DIR}"
     cp -r anykernel_template "${AK_DIR}"
@@ -850,13 +1128,6 @@ no_block_display=1;
 . tools/ak3-core.sh;
 
 ui_print " ";
-ui_print " ══════════════════════════════════════════════";
-ui_print "   ______      __                              ";
-ui_print "  / ____/  __ / /_ _____ ___   ____ ___ ___    ";
-ui_print " / __/ | |/_// __// ___// _ \\ / __ '__// _ \\   ";
-ui_print "/ /___ _>  < / /_ / /   /  __// / / / /  __/   ";
-ui_print "\\____//_/|_| \\__//_/    \\___//_/ /_/ / \\___/   ";
-ui_print "                 [ + + ]                       ";
 ui_print " ══════════════════════════════════════════════";
 ui_print "  🏎️  EDITION : BMW Perf (${OS_UPPER})          ";
 ui_print "  📱  DEVICE  : POCO F4 (munch) | ${OS_UPPER}  ";
