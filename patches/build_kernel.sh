@@ -2833,16 +2833,14 @@ build_target_os() {
             -e INPUT_TOUCHSCREEN \
             -e TOUCHSCREEN_XIAOMI_TOUCHFEATURE \
             -e TOUCHSCREEN_COMMON \
-            -e TOUCHSCREEN_FTS \
-            -e TOUCHSCREEN_FOCALTECH_3658U \
             -d LTO_CLANG \
             -e LTO_NONE \
             -d SHADOW_CALL_STACK \
             -d LTO_CLANG_THIN -d CFI_CLANG
 
-        # Preserve all Touchscreen DT2W / Gesture / Wakeup Kconfig symbols on AOSP
-        echo "[*] Preserving Touchscreen DT2W / Gesture / Wakeup configs for AOSP..."
-        TS_DT2W_SYMS=$(grep -rhoE '^[[:space:]]*(menu)?config[[:space:]]+(TOUCHSCREEN|XIAOMI_TOUCH)[A-Z0-9_]*(GESTURE|WAKE|TAP|DT2W|FOD|FEATURE)[A-Z0-9_]*' drivers/input/touchscreen/ 2>/dev/null | awk '{print $2}' | sort -u || true)
+        # Keep only non-conflicting DT2W / Gesture / Wakeup Kconfig symbols on AOSP (avoid duplicate FocalTech drivers)
+        echo "[*] Preserving Touchscreen DT2W / Gesture / Wakeup configs for AOSP (conflict-safe)..."
+        TS_DT2W_SYMS=$(grep -rhoE '^[[:space:]]*(menu)?config[[:space:]]+(TOUCHSCREEN|XIAOMI_TOUCH)[A-Z0-9_]*(GESTURE|WAKE|TAP|DT2W|FOD|FEATURE)[A-Z0-9_]*' drivers/input/touchscreen/ 2>/dev/null | grep -vE 'FOCALTECH_3658U|FOCALTECH_TOUCH|FTS_DIRECTORY' | awk '{print $2}' | sort -u || true)
         for ts_sym in $TS_DT2W_SYMS; do
             scripts/config --file "${OUT_DIR}/.config" -e "$ts_sym"
             echo "  [+] Enabled  CONFIG_${ts_sym}"
