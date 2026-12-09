@@ -247,9 +247,8 @@ if not has_twa_resume:
             print(f"  [+] Added TWA_RESUME fallback -> {os.path.relpath(fp)}")
 
 # ------------------------------------------------------------------
-# 4. infra/file_wrapper.c: guard missing file_operations.iopoll & remap_file_range
-#    ONLY wraps iopoll & remap_file_range functions and their p->ops.* assignments;
-#    never touches read/write/ioctl/mmap/etc.
+# 4. infra/file_wrapper.c: guard ONLY functions that CALL ->iopoll( or ->remap_file_range(
+#    and ONLY p->ops.iopoll / p->ops.remap_file_range assignments.
 # ------------------------------------------------------------------
 fw_path = os.path.join(KSU_DIR, "infra", "file_wrapper.c")
 if os.path.isfile(fw_path):
@@ -267,7 +266,6 @@ if os.path.isfile(fw_path):
             s = "#include <linux/version.h>\n" + s
 
         def strip_c_comments_and_strings(src):
-            # Keep same length with spaces for accurate brace/semicolon indexing
             out = list(src)
             i, n = 0, len(src)
             while i < n:
@@ -282,7 +280,8 @@ if os.path.isfile(fw_path):
                     j = src.find("\n", i + 2)
                     j = n if j == -1 else j
                     for k in range(i, j):
-                        out[k] = " "
+                        if out[k] != "\n":
+                            out[k] = " "
                     i = j
                 elif src[i] in ('"', "'"):
                     q = src[i]
@@ -318,7 +317,6 @@ if os.path.isfile(fw_path):
 
         def wrap_top_level_funcs(src, op_names):
             clean = strip_c_comments_and_strings(src)
-            # Find top-level '{' ... '}' blocks belonging to functions referencing ->op_name
             spans = []
             i, n = 0, len(clean)
             depth = 0
@@ -329,26 +327,22 @@ if os.path.isfile(fw_path):
                         end_brace = find_matching_brace(clean, i)
                         if end_brace != -1:
                             body = clean[i:end_brace + 1]
+                            # ONLY match actual function calls ->op(, NOT pointer checks fp->f_op->op ?
                             if any(re.search(rf"->\s*{op}\s*\(", body) for op in op_names):
-                                # Walk backwards from i to find start of function header
-                                # Stop after previous '}', ';', or preprocessor directive line
                                 start = i - 1
                                 while start > 0:
                                     if clean[start] in ("}", ";"):
                                         start += 1
                                         break
                                     if clean[start] == "\n":
-                                        # Check if previous line is a preprocessor line
                                         prev_nl = clean.rfind("\n", 0, start)
                                         prev_line = src[prev_nl + 1:start].lstrip()
                                         if prev_line.startswith("#"):
                                             start += 1
                                             break
                                     start -= 1
-                                # Advance past leading blank lines
                                 while start < i and src[start] in (" ", "\t", "\r", "\n"):
                                     start += 1
-                                # Make sure this is a function (contains '(' before '{') and not a struct/enum
                                 header = clean[start:i]
                                 if "(" in header and ")" in header and not re.search(r"\b(struct|enum|union)\b\s+\w+\s*$", header.strip()):
                                     spans.append((start, end_brace + 1))
@@ -366,7 +360,6 @@ if os.path.isfile(fw_path):
             return src, len(spans)
 
         def wrap_member_assignments(src, op_names):
-            # Wrap ONLY statements whose LHS assigns to .<op> or -><op> (single or multiline ending with ';')
             count = 0
             for op in op_names:
                 pat = re.compile(
@@ -387,7 +380,6 @@ if os.path.isfile(fw_path):
 
 # ------------------------------------------------------------------
 # 5. infra/seccomp_cache.c: safe no-op stub when SECCOMP_ARCH_NATIVE_NR is absent (< 5.11)
-#    Prevents both compile error AND unsafe struct seccomp_filter memory corruption on 4.19!
 # ------------------------------------------------------------------
 sc_path = os.path.join(KSU_DIR, "infra", "seccomp_cache.c")
 has_seccomp_cache = header_contains(
@@ -397,7 +389,6 @@ has_seccomp_cache = header_contains(
 if os.path.isfile(sc_path) and not has_seccomp_cache:
     sc_src = read_file(sc_path)
     if "/* 4.19 compat: no seccomp action_cache */" not in sc_src:
-        # Extract non-static function signatures from seccomp_cache.h or seccomp_cache.c
         sc_hdr = os.path.join(KSU_DIR, "infra", "seccomp_cache.h")
         proto_src = read_file(sc_hdr) if os.path.isfile(sc_hdr) else sc_src
         protos = re.findall(
@@ -445,7 +436,6 @@ if os.path.isfile(po_path) and not has_handle_inode_event:
         m = re.search(r"\.handle_inode_event\s*=\s*([A-Za-z0-9_]+)\s*,", po_src)
         if m:
             orig_fn = m.group(1)
-            # Check how many parameters orig_fn takes (usually 6: mark, mask, inode, dir, file_name, cookie)
             fn_sig = re.search(rf"\b{re.escape(orig_fn)}\s*\(([^)]*)\)", po_src, re.DOTALL)
             n_params = len([x for x in fn_sig.group(1).split(",") if x.strip()]) if fn_sig else 6
             has_obj_type_inode = header_contains(["include/linux/fsnotify_backend.h"], r"\bFSNOTIFY_OBJ_TYPE_INODE\b")
@@ -456,6 +446,8 @@ if os.path.isfile(po_path) and not has_handle_inode_event:
                 call_expr = f"{orig_fn}(inode, mask, (struct inode *)data, file_name ? &fname : NULL, cookie)"
             adapter = f"""
 /* 4.19 compat: fsnotify_ops uses handle_event instead of handle_inode_event */
+#include <linux/dcache.h>
+#include <linux/string.h>
 static int ksu_handle_event_compat419(struct fsnotify_group *group,
 \t\t\t\t      struct inode *inode, u32 mask,
 \t\t\t\t      const void *data, int data_type,
@@ -468,7 +460,6 @@ static int ksu_handle_event_compat419(struct fsnotify_group *group,
 \treturn {call_expr};
 }}
 """
-            # Insert adapter right before struct fsnotify_ops definition
             ops_m = re.search(r"static\s+const\s+struct\s+fsnotify_ops\b", po_src)
             if ops_m:
                 po_src = po_src[:ops_m.start()] + adapter + "\n" + po_src[ops_m.start():]
@@ -482,18 +473,20 @@ static int ksu_handle_event_compat419(struct fsnotify_group *group,
                 print(f"  [+] Adapted manager/pkg_observer.c handle_inode_event -> handle_event (4.19)")
 
 # ------------------------------------------------------------------
-# 7. path_mount() fallback if kernel tree did not backport path_mount (< 5.2)
+# 7. path_mount() fallback ONLY if kernel tree (including fs/namespace.c) lacks it
 # ------------------------------------------------------------------
 has_path_mount = header_contains(
-    ["include/linux/fs.h", "fs/internal.h", "include/linux/mount.h"],
+    ["include/linux/fs.h", "fs/internal.h", "include/linux/mount.h", "fs/namespace.c"],
     r"\bpath_mount\s*\(",
 )
 if not has_path_mount:
     for fp in iter_ksu_files((".c",)):
         s = read_file(fp)
-        if re.search(r"\bpath_mount\s*\(", s) and "static int path_mount(" not in s:
+        if re.search(r"\bpath_mount\s*\(", s) and "int path_mount(" not in s:
+            # Remove any conflicting extern declaration in the same file
+            s = re.sub(r"^\s*extern\s+int\s+path_mount\s*\([^;]*\);\s*$", "", s, flags=re.MULTILINE)
             helper = """
-/* 4.19 compat: path_mount wrapper via ksys_mount/do_mount */
+/* 4.19 compat: path_mount wrapper via ksys_mount */
 #include <linux/uaccess.h>
 #include <linux/syscalls.h>
 static int path_mount(const char *dev_name, struct path *path,
@@ -515,12 +508,13 @@ static int path_mount(const char *dev_name, struct path *path,
 \treturn ret;
 }
 """
-            # Insert after last #include line
             inc_matches = list(re.finditer(r"^#include\s+.*$", s, re.MULTILINE))
             pos = inc_matches[-1].end() if inc_matches else 0
             s = s[:pos] + "\n" + helper + "\n" + s[pos:]
             write_file(fp, s)
             print(f"  [+] Added path_mount 4.19 wrapper -> {os.path.relpath(fp)}")
+else:
+    print("  [*] Kernel tree already provides path_mount(); skipping wrapper.")
 
 print("✅ FinaSU Linux 4.19 compatibility checks complete.")
 PYEOF
@@ -1046,10 +1040,12 @@ build_target_os() {
         exit 1
     fi
 
-    # 8. Fast-Fail Compile Check for FinaSU FIRST (~20s instead of waiting 10+ mins)
+    # 8. Fast-Fail Compile Check for FinaSU FIRST (~25s instead of waiting 10+ mins)
+    #    Generate SELinux headers (flask.h / av_permissions.h) before drivers/kernelsu/!
     if [ "$ENABLE_KSU" -eq 1 ]; then
-        echo "[*] Fast-check compiling drivers/kernelsu/ first..."
-        make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" prepare
+        echo "[*] Fast-check compiling SELinux headers + drivers/kernelsu/ first..."
+        make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" prepare scripts
+        make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" security/selinux/avc.o
         make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" drivers/kernelsu/
         echo "✅ [SUCCESS] drivers/kernelsu/ compiled cleanly!"
     fi
