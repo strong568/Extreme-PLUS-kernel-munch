@@ -197,6 +197,11 @@ def iter_ksu_files(exts=(".c", ".h")):
             if fn.endswith(exts):
                 yield os.path.join(root, fn)
 
+def insert_after_includes(src, snippet):
+    inc_matches = list(re.finditer(r"^#include\s+.*$", src, re.MULTILINE))
+    pos = inc_matches[-1].end() if inc_matches else 0
+    return src[:pos] + "\n" + snippet + "\n" + src[pos:]
+
 # ------------------------------------------------------------------
 # 1. MODULE_IMPORT_NS (missing on Linux < 5.4)
 # ------------------------------------------------------------------
@@ -214,10 +219,11 @@ if not has_import_ns:
             print(f"  [+] Added MODULE_IMPORT_NS fallback -> {os.path.relpath(fp)}")
 
 # ------------------------------------------------------------------
-# 2. Missing <linux/minmax.h> (Linux < 5.10) & <uapi/linux/mount.h> (Linux < 5.2)
+# 2. Missing headers on 4.19: <linux/minmax.h>, <uapi/linux/mount.h>, <linux/mmap_lock.h>
 # ------------------------------------------------------------------
 has_minmax_h = os.path.isfile("include/linux/minmax.h")
 has_uapi_mount_h = os.path.isfile("include/uapi/linux/mount.h")
+has_mmap_lock_h = os.path.isfile("include/linux/mmap_lock.h")
 
 for fp in iter_ksu_files((".c", ".h")):
     s = read_file(fp)
@@ -226,28 +232,89 @@ for fp in iter_ksu_files((".c", ".h")):
         s = s.replace("#include <linux/minmax.h>", "#include <linux/kernel.h>")
     if not has_uapi_mount_h and "<uapi/linux/mount.h>" in s:
         s = s.replace("#include <uapi/linux/mount.h>", "#include <linux/mount.h>")
+    if not has_mmap_lock_h and "<linux/mmap_lock.h>" in s:
+        s = s.replace("#include <linux/mmap_lock.h>", "#include <linux/mm.h>")
     if s != orig:
         write_file(fp, s)
         print(f"  [+] Fixed 4.19 header includes -> {os.path.relpath(fp)}")
 
 # ------------------------------------------------------------------
-# 3. Missing TWA_RESUME (Linux < 5.9: task_work_add takes bool)
+# 3. Missing <linux/sched/task.h> for put_task_struct / get_task_struct
 # ------------------------------------------------------------------
-has_twa_resume = header_contains(["include/linux/task_work.h"], r"\bTWA_RESUME\b")
-if not has_twa_resume:
-    for fp in iter_ksu_files((".c", ".h")):
+if os.path.isfile("include/linux/sched/task.h"):
+    for fp in iter_ksu_files((".c",)):
         s = read_file(fp)
-        if "TWA_RESUME" in s and "#ifndef TWA_RESUME" not in s:
-            macro = "#ifndef TWA_RESUME\n#define TWA_RESUME true\n#endif\n"
-            if "#include <linux/task_work.h>" in s:
-                s = s.replace("#include <linux/task_work.h>", "#include <linux/task_work.h>\n" + macro, 1)
-            else:
-                s = macro + s
+        if re.search(r"\b(put_task_struct|get_task_struct)\s*\(", s) and "<linux/sched/task.h>" not in s:
+            s = insert_after_includes(s, "#include <linux/sched/task.h>")
             write_file(fp, s)
-            print(f"  [+] Added TWA_RESUME fallback -> {os.path.relpath(fp)}")
+            print(f"  [+] Added <linux/sched/task.h> -> {os.path.relpath(fp)}")
 
 # ------------------------------------------------------------------
-# 4. infra/file_wrapper.c: guard ONLY functions that CALL ->iopoll( or ->remap_file_range(
+# 4. Missing TWA_RESUME (< 5.9), fallthrough (< 5.4), kfree_sensitive (< 5.9),
+#    close_fd (< 5.11), mmap_read_lock (< 5.8), copy_from_kernel_nofault (< 5.8)
+# ------------------------------------------------------------------
+has_twa_resume = header_contains(["include/linux/task_work.h"], r"\bTWA_RESUME\b")
+has_fallthrough = header_contains(glob.glob("include/linux/compiler*.h"), r"\bfallthrough\b")
+has_kfree_sensitive = header_contains(["include/linux/slab.h"], r"\bkfree_sensitive\b")
+has_close_fd = header_contains(["include/linux/fdtable.h", "include/linux/file.h", "include/linux/syscalls.h"], r"\bclose_fd\s*\(")
+has_mmap_lock = header_contains(["include/linux/mmap_lock.h", "include/linux/mm.h"], r"\bmmap_read_lock\s*\(")
+has_nofault_kern = header_contains(["include/linux/uaccess.h"], r"\bcopy_from_kernel_nofault\s*\(")
+has_nofault_user = header_contains(["include/linux/uaccess.h"], r"\bcopy_from_user_nofault\s*\(")
+has_strncpy_nofault = header_contains(["include/linux/uaccess.h"], r"\bstrncpy_from_user_nofault\s*\(")
+
+for fp in iter_ksu_files((".c",)):
+    s = read_file(fp)
+    orig = s
+    additions = []
+
+    if not has_twa_resume and re.search(r"\bTWA_RESUME\b", s) and "#ifndef TWA_RESUME" not in s:
+        additions.append("#ifndef TWA_RESUME\n#define TWA_RESUME true\n#endif")
+    if not has_fallthrough and re.search(r"\bfallthrough\s*;", s) and "#ifndef fallthrough" not in s:
+        additions.append("#ifndef fallthrough\n#define fallthrough do {} while (0)\n#endif")
+    if not has_kfree_sensitive and re.search(r"\bkfree_sensitive\s*\(", s) and "#ifndef kfree_sensitive" not in s:
+        additions.append("#ifndef kfree_sensitive\n#define kfree_sensitive(x) kzfree(x)\n#endif")
+    if not has_close_fd and re.search(r"\bclose_fd\s*\(", s) and "ksu_compat419_close_fd" not in s:
+        additions.append("#include <linux/syscalls.h>\n/* ksu_compat419_close_fd */\nstatic inline int close_fd(unsigned int fd) { return ksys_close(fd); }")
+    if not has_mmap_lock and re.search(r"\bmmap_(read|write)_(lock|unlock)\s*\(", s) and "ksu_compat419_mmap_lock" not in s:
+        additions.append(
+            "/* ksu_compat419_mmap_lock */\n"
+            "#include <linux/rwsem.h>\n"
+            "static inline void mmap_read_lock(struct mm_struct *mm) { down_read(&mm->mmap_sem); }\n"
+            "static inline void mmap_read_unlock(struct mm_struct *mm) { up_read(&mm->mmap_sem); }\n"
+            "static inline void mmap_write_lock(struct mm_struct *mm) { down_write(&mm->mmap_sem); }\n"
+            "static inline void mmap_write_unlock(struct mm_struct *mm) { up_write(&mm->mmap_sem); }"
+        )
+    if not has_nofault_kern and re.search(r"\bcopy_from_kernel_nofault\s*\(", s) and "ksu_compat419_nofault_kern" not in s:
+        additions.append("/* ksu_compat419_nofault_kern */\nstatic inline long copy_from_kernel_nofault(void *dst, const void *src, size_t size) { return probe_kernel_read(dst, src, size); }")
+    if not has_nofault_user and re.search(r"\bcopy_from_user_nofault\s*\(", s) and "ksu_compat419_nofault_user" not in s:
+        additions.append("/* ksu_compat419_nofault_user */\nstatic inline long copy_from_user_nofault(void *dst, const void __user *src, size_t size) { return probe_user_read(dst, src, size); }")
+    if not has_strncpy_nofault and re.search(r"\bstrncpy_from_user_nofault\s*\(", s) and "ksu_compat419_strncpy_nofault" not in s:
+        additions.append("/* ksu_compat419_strncpy_nofault */\nstatic inline long strncpy_from_user_nofault(char *dst, const void __user *unsafe_addr, long count) { return strncpy_from_unsafe_user(dst, unsafe_addr, count); }")
+
+    if additions:
+        s = insert_after_includes(s, "\n".join(additions))
+        write_file(fp, s)
+        print(f"  [+] Added 4.19 API compat shims ({len(additions)}) -> {os.path.relpath(fp)}")
+
+# ------------------------------------------------------------------
+# 5. policy/app_profile.c (and any file): guard missing seccomp.filter_count (< 5.9)
+# ------------------------------------------------------------------
+has_filter_count = header_contains(["include/linux/seccomp.h"], r"\bfilter_count\b")
+if not has_filter_count:
+    for fp in iter_ksu_files((".c",)):
+        s = read_file(fp)
+        if "seccomp.filter_count" in s and "/* 4.19 compat: no seccomp.filter_count */" not in s:
+            s = re.sub(
+                r"(^[ \t]*[^\n]*seccomp\.filter_count[^\n]*$)",
+                r"#if 0 /* 4.19 compat: no seccomp.filter_count */\n\1\n#endif",
+                s,
+                flags=re.MULTILINE,
+            )
+            write_file(fp, s)
+            print(f"  [+] Guarded seccomp.filter_count for 4.19 -> {os.path.relpath(fp)}")
+
+# ------------------------------------------------------------------
+# 6. infra/file_wrapper.c: guard ONLY functions that CALL ->iopoll( or ->remap_file_range(
 #    and ONLY p->ops.iopoll / p->ops.remap_file_range assignments.
 # ------------------------------------------------------------------
 fw_path = os.path.join(KSU_DIR, "infra", "file_wrapper.c")
@@ -318,6 +385,7 @@ if os.path.isfile(fw_path):
         def wrap_top_level_funcs(src, op_names):
             clean = strip_c_comments_and_strings(src)
             spans = []
+            wrapped_names = []
             i, n = 0, len(clean)
             depth = 0
             while i < n:
@@ -327,7 +395,6 @@ if os.path.isfile(fw_path):
                         end_brace = find_matching_brace(clean, i)
                         if end_brace != -1:
                             body = clean[i:end_brace + 1]
-                            # ONLY match actual function calls ->op(, NOT pointer checks fp->f_op->op ?
                             if any(re.search(rf"->\s*{op}\s*\(", body) for op in op_names):
                                 start = i - 1
                                 while start > 0:
@@ -345,7 +412,12 @@ if os.path.isfile(fw_path):
                                     start += 1
                                 header = clean[start:i]
                                 if "(" in header and ")" in header and not re.search(r"\b(struct|enum|union)\b\s+\w+\s*$", header.strip()):
-                                    spans.append((start, end_brace + 1))
+                                    fn_m = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", header)
+                                    fn_name = fn_m.group(1) if fn_m else "unknown"
+                                    # Never wrap creation/init/install functions
+                                    if not any(tok in fn_name for tok in ("create", "init", "install", "open")):
+                                        spans.append((start, end_brace + 1))
+                                        wrapped_names.append(fn_name)
                             i = end_brace + 1
                             continue
                     depth += 1
@@ -357,7 +429,7 @@ if os.path.isfile(fw_path):
             for st, en in reversed(spans):
                 block = src[st:en]
                 src = src[:st] + "#if 0 /* 4.19 compat: missing file_operations member */\n" + block + "\n#endif\n" + src[en:]
-            return src, len(spans)
+            return src, wrapped_names
 
         def wrap_member_assignments(src, op_names):
             count = 0
@@ -373,13 +445,13 @@ if os.path.isfile(fw_path):
                 src = pat.sub(repl, src)
             return src, count
 
-        s, n_funcs = wrap_top_level_funcs(s, missing_ops)
+        s, wrapped_names = wrap_top_level_funcs(s, missing_ops)
         s, n_assigns = wrap_member_assignments(s, missing_ops)
         write_file(fw_path, s)
-        print(f"  [+] Patched infra/file_wrapper.c for 4.19 (missing={missing_ops}, funcs={n_funcs}, assigns={n_assigns})")
+        print(f"  [+] Patched infra/file_wrapper.c for 4.19 (missing={missing_ops}, funcs={wrapped_names}, assigns={n_assigns})")
 
 # ------------------------------------------------------------------
-# 5. infra/seccomp_cache.c: safe no-op stub when SECCOMP_ARCH_NATIVE_NR is absent (< 5.11)
+# 7. infra/seccomp_cache.c: safe no-op stub when SECCOMP_ARCH_NATIVE_NR is absent (< 5.11)
 # ------------------------------------------------------------------
 sc_path = os.path.join(KSU_DIR, "infra", "seccomp_cache.c")
 has_seccomp_cache = header_contains(
@@ -426,7 +498,7 @@ if os.path.isfile(sc_path) and not has_seccomp_cache:
         print(f"  [+] Replaced infra/seccomp_cache.c with safe 4.19 no-op stub ({', '.join(sorted(seen))})")
 
 # ------------------------------------------------------------------
-# 6. manager/pkg_observer.c: adapt fsnotify_ops.handle_inode_event -> handle_event (< 5.9)
+# 8. manager/pkg_observer.c: adapt fsnotify_ops.handle_inode_event -> handle_event (< 5.9)
 # ------------------------------------------------------------------
 po_path = os.path.join(KSU_DIR, "manager", "pkg_observer.c")
 has_handle_inode_event = header_contains(["include/linux/fsnotify_backend.h"], r"\(\s*\*\s*handle_inode_event\s*\)")
@@ -473,18 +545,17 @@ static int ksu_handle_event_compat419(struct fsnotify_group *group,
                 print(f"  [+] Adapted manager/pkg_observer.c handle_inode_event -> handle_event (4.19)")
 
 # ------------------------------------------------------------------
-# 7. path_mount() fallback ONLY if kernel tree (including fs/namespace.c) lacks it
+# 9. path_mount() fallback when fs/namespace.c does not define path_mount (< 5.2)
+#    (Check definition 'path_mount(...) {' in fs/namespace.c; remove conflicting externs!)
 # ------------------------------------------------------------------
-has_path_mount = header_contains(
-    ["include/linux/fs.h", "fs/internal.h", "include/linux/mount.h", "fs/namespace.c"],
-    r"\bpath_mount\s*\(",
-)
+has_path_mount = header_contains(["fs/namespace.c"], r"\bint\s+path_mount\s*\(")
 if not has_path_mount:
     for fp in iter_ksu_files((".c",)):
         s = read_file(fp)
-        if re.search(r"\bpath_mount\s*\(", s) and "int path_mount(" not in s:
-            # Remove any conflicting extern declaration in the same file
-            s = re.sub(r"^\s*extern\s+int\s+path_mount\s*\([^;]*\);\s*$", "", s, flags=re.MULTILINE)
+        has_call = bool(re.search(r"\bpath_mount\s*\(", s))
+        has_def = bool(re.search(r"\bpath_mount\s*\([^)]*\)\s*\{", s, re.DOTALL))
+        if has_call and not has_def:
+            s = re.sub(r"^\s*(?:extern\s+)?int\s+path_mount\s*\([^;]*\);\s*$", "", s, flags=re.MULTILINE)
             helper = """
 /* 4.19 compat: path_mount wrapper via ksys_mount */
 #include <linux/uaccess.h>
@@ -508,13 +579,11 @@ static int path_mount(const char *dev_name, struct path *path,
 \treturn ret;
 }
 """
-            inc_matches = list(re.finditer(r"^#include\s+.*$", s, re.MULTILINE))
-            pos = inc_matches[-1].end() if inc_matches else 0
-            s = s[:pos] + "\n" + helper + "\n" + s[pos:]
+            s = insert_after_includes(s, helper)
             write_file(fp, s)
             print(f"  [+] Added path_mount 4.19 wrapper -> {os.path.relpath(fp)}")
 else:
-    print("  [*] Kernel tree already provides path_mount(); skipping wrapper.")
+    print("  [*] Kernel tree fs/namespace.c already defines path_mount(); skipping wrapper.")
 
 print("✅ FinaSU Linux 4.19 compatibility checks complete.")
 PYEOF
@@ -1040,13 +1109,13 @@ build_target_os() {
         exit 1
     fi
 
-    # 8. Fast-Fail Compile Check for FinaSU FIRST (~25s instead of waiting 10+ mins)
-    #    Generate SELinux headers (flask.h / av_permissions.h) before drivers/kernelsu/!
+    # 8. Fast-Fail Compile Check for FinaSU FIRST (~25s)
+    #    Uses -k so if any remaining .c file fails, ALL remaining errors are shown in ONE pass!
     if [ "$ENABLE_KSU" -eq 1 ]; then
-        echo "[*] Fast-check compiling SELinux headers + drivers/kernelsu/ first..."
+        echo "[*] Fast-check compiling SELinux headers + ALL drivers/kernelsu/ objects first..."
         make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" prepare scripts
         make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" security/selinux/avc.o
-        make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" drivers/kernelsu/
+        make -j"${TOTAL_CORES}" -k "${MAKE_OPTS[@]}" drivers/kernelsu/
         echo "✅ [SUCCESS] drivers/kernelsu/ compiled cleanly!"
     fi
 
