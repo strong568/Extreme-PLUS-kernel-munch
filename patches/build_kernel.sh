@@ -675,6 +675,34 @@ else:
     print("  [*] Kernel tree kernel/seccomp.c already defines seccomp_filter_release(); skipping backport.")
 
 # ------------------------------------------------------------------
+# 9d. Fallback symbols for fs/read_write.c KSU hook when CONFIG_KSU_SUSFS=n
+# ------------------------------------------------------------------
+rw_path = "fs/read_write.c"
+init_path = os.path.join(KSU_DIR, "core", "init.c")
+if os.path.isfile(rw_path) and os.path.isfile(init_path):
+    rw_src = read_file(rw_path)
+    init_src = read_file(init_path)
+    if (
+        ("ksu_handle_sys_read" in rw_src or "ksu_is_init_rc_hook_enabled" in rw_src)
+        and "ksu_compat419_nosusfs_read_hook" not in init_src
+    ):
+        nosusfs_stub = """
+/* ksu_compat419_nosusfs_read_hook: satisfy fs/read_write.c hook when CONFIG_KSU_SUSFS=n */
+#ifndef CONFIG_KSU_SUSFS
+#include <linux/jump_label.h>
+struct static_key_false __weak ksu_is_init_rc_hook_enabled = STATIC_KEY_FALSE_INIT;
+int __weak ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_ptr);
+int __weak ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_ptr)
+{
+\treturn 0;
+}
+#endif
+"""
+        init_src = init_src.rstrip() + "\n" + nosusfs_stub
+        write_file(init_path, init_src)
+        print("  [+] Added !CONFIG_KSU_SUSFS fallback for fs/read_write.c -> drivers/kernelsu/core/init.c")
+        
+# ------------------------------------------------------------------
 # 10. Full Linux 4.19 SELinux Port (selinux/sepolicy.h, selinux/sepolicy.c,
 #     selinux/rules.c, feature/selinux_hide.c)
 # ------------------------------------------------------------------
