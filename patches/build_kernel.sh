@@ -701,7 +701,7 @@ int __weak ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *c
         init_src = init_src.rstrip() + "\n" + nosusfs_stub
         write_file(init_path, init_src)
         print("  [+] Added !CONFIG_KSU_SUSFS fallback for fs/read_write.c -> drivers/kernelsu/core/init.c")
-        
+
 # ------------------------------------------------------------------
 # 10. Full Linux 4.19 SELinux Port (selinux/sepolicy.h, selinux/sepolicy.c,
 #     selinux/rules.c, feature/selinux_hide.c)
@@ -2618,13 +2618,24 @@ build_target_os() {
             NON_INLINE_HOOK_SYMS=$(grep -oE '^[[:space:]]*config[[:space:]]+KSU[A-Z0-9_]*(TRACEPOINT|KPROBES|MANUAL)[A-Z0-9_]*' "$KSU_KCONFIG" | grep -v 'INLINE' | awk '{print $2}' || true)
         fi
 
-        for s in $INLINE_HOOK_SYMS; do
-            cfg_disable_if_exists "${OUT_DIR}/.config" "$s"
-        done
-        for s in $NON_INLINE_HOOK_SYMS; do
-            cfg_enable_if_exists "${OUT_DIR}/.config" "$s"
-        done
-        cfg_enable_if_exists "${OUT_DIR}/.config" "KSU_HOOK_TRACEPOINT"
+        if [ "$ENABLE_SUSFS" -eq 1 ] && ksu_cfg_exists "KSU_HOOK_SUSFS_INLINE"; then
+            for s in $NON_INLINE_HOOK_SYMS; do
+                cfg_disable_if_exists "${OUT_DIR}/.config" "$s"
+            done
+            cfg_disable_if_exists "${OUT_DIR}/.config" "KSU_HOOK_TRACEPOINT"
+            for s in $INLINE_HOOK_SYMS; do
+                cfg_enable_if_exists "${OUT_DIR}/.config" "$s"
+            done
+            cfg_enable_if_exists "${OUT_DIR}/.config" "KSU_HOOK_SUSFS_INLINE"
+        else
+            for s in $INLINE_HOOK_SYMS; do
+                cfg_disable_if_exists "${OUT_DIR}/.config" "$s"
+            done
+            for s in $NON_INLINE_HOOK_SYMS; do
+                cfg_enable_if_exists "${OUT_DIR}/.config" "$s"
+            done
+            cfg_enable_if_exists "${OUT_DIR}/.config" "KSU_HOOK_TRACEPOINT"
+        fi
 
         if [ "$ENABLE_SUSFS" -eq 1 ]; then
             echo "[*] Configuring FinaSU + SuSFS (${SUSFS_VER}) for ${OS_UPPER}..."
@@ -2771,7 +2782,14 @@ build_target_os() {
         if [ -n "$KSU_KCONFIG" ]; then
             POST_INLINE_SYMS=$(grep -oE '^[[:space:]]*config[[:space:]]+KSU[A-Z0-9_]*INLINE[A-Z0-9_]*' "$KSU_KCONFIG" | awk '{print $2}' || true)
         fi
-        if [ -n "$POST_INLINE_SYMS" ]; then
+        if [ "$ENABLE_SUSFS" -eq 1 ] && ksu_cfg_exists "KSU_HOOK_SUSFS_INLINE"; then
+            cfg_disable_if_exists "${OUT_DIR}/.config" "KSU_HOOK_TRACEPOINT"
+            for s in $POST_INLINE_SYMS; do
+                cfg_enable_if_exists "${OUT_DIR}/.config" "$s"
+            done
+            cfg_enable_if_exists "${OUT_DIR}/.config" "KSU_HOOK_SUSFS_INLINE"
+            make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" olddefconfig
+        elif [ -n "$POST_INLINE_SYMS" ]; then
             for s in $POST_INLINE_SYMS; do
                 scripts/config --file "${OUT_DIR}/.config" -d "$s"
             done
@@ -2805,9 +2823,9 @@ build_target_os() {
     # 8. Fast-Fail Compile Check for FinaSU FIRST (~25s)
     #    Uses -k so if any remaining .c file fails, ALL remaining errors are shown in ONE pass!
     if [ "$ENABLE_KSU" -eq 1 ]; then
-        echo "[*] Fast-check compiling SELinux headers + fs/namespace.o + kernel/seccomp.o + ALL drivers/kernelsu/ objects first..."
+        echo "[*] Fast-check compiling SELinux headers + fs/namespace.o + fs/read_write.o + kernel/seccomp.o + ALL drivers/kernelsu/ objects first..."
         make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" prepare scripts
-        make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" security/selinux/avc.o fs/namespace.o kernel/seccomp.o
+        make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" security/selinux/avc.o fs/namespace.o fs/read_write.o kernel/seccomp.o
         make -j"${TOTAL_CORES}" -k "${MAKE_OPTS[@]}" drivers/kernelsu/
         echo "✅ [SUCCESS] drivers/kernelsu/ compiled cleanly!"
     fi
