@@ -155,8 +155,27 @@ cfg_disable_if_exists() {
 }
 
 # ------------------------------------------
-# 3. FinaSU Setup Function (LyraVoid/FinaSU)
+# 3. FinaSU Setup Function (LyraVoid/FinaSU) & 4.19 Compatibility Patch
 # ------------------------------------------
+patch_finasu_419_compat() {
+    if [ -f "drivers/kernelsu/core/init.c" ] && ! grep -rq "MODULE_IMPORT_NS" include/linux/module*.h 2>/dev/null; then
+        python3 -c '
+p = "drivers/kernelsu/core/init.c"
+with open(p, "r") as f:
+    s = f.read()
+macro = "#ifndef MODULE_IMPORT_NS\n#define MODULE_IMPORT_NS(ns)\n#endif\n"
+if "#ifndef MODULE_IMPORT_NS" not in s:
+    if "#include <linux/module.h>" in s:
+        s = s.replace("#include <linux/module.h>", "#include <linux/module.h>\n" + macro, 1)
+    else:
+        s = macro + s
+    with open(p, "w") as f:
+        f.write(s)
+    print("✅ Added MODULE_IMPORT_NS fallback macro to drivers/kernelsu/core/init.c")
+'
+    fi
+}
+
 inject_finasu() {
     if find_ksu_kconfig; then
         echo "[*] FinaSU source already present (${KSU_KCONFIG}), ensuring base Kconfig entries..."
@@ -194,6 +213,7 @@ CONFIG_OVERLAY_FS=y
 CONFIG_THREAD_INFO_IN_TASK=y
 EOF
 
+    patch_finasu_419_compat
     echo "[+] FinaSU source injection completed."
 }
 
@@ -467,6 +487,7 @@ build_target_os() {
     # 6. FinaSU Root Configuration (ksu_susfs vs ksu_no_susfs vs noroot)
     if [ "$ENABLE_KSU" -eq 1 ]; then
         find_ksu_kconfig || true
+        patch_finasu_419_compat
 
         scripts/config --file "${OUT_DIR}/.config" \
             -e KSU \
