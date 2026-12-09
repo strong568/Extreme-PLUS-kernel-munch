@@ -1260,7 +1260,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
     char *key;
     struct flex_array *new_type_attr_map_array, *old_type_attr_map_array;
     struct flex_array *new_type_val_to_struct_array, *old_type_val_to_struct_array;
-    char **new_val_to_name_types, **old_val_to_name_types;
+    struct flex_array *new_val_to_name_types, *old_val_to_name_types;
     struct ebitmap empty_eb;
     bool is_live_ss = (selinux_state.ss && db == &selinux_state.ss->policydb);
     unsigned long flags = 0;
@@ -1310,7 +1310,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
     }
 
     new_val_to_name_types =
-        ksu_kvrealloc_copy(db->sym_val_to_name[SYM_TYPES], sizeof(char *) * old_nprim, sizeof(char *) * value, GFP_KERNEL);
+        ksu_flex_array_clone_grow(db->sym_val_to_name[SYM_TYPES], sizeof(char *), old_nprim, value);
     if (!new_val_to_name_types) {
         pr_err("add_type: alloc val_to_name failed\n");
         flex_array_free(new_type_val_to_struct_array);
@@ -1324,7 +1324,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
     ebitmap_set_bit(&empty_eb, value - 1, 1);
     flex_array_put(new_type_attr_map_array, value - 1, &empty_eb, GFP_KERNEL);
     flex_array_put_ptr(new_type_val_to_struct_array, value - 1, type, GFP_KERNEL);
-    new_val_to_name_types[value - 1] = key;
+    flex_array_put_ptr(new_val_to_name_types, value - 1, key, GFP_KERNEL);
 
     if (is_live_ss)
         write_lock_irqsave(&selinux_state.ss->policy_rwlock, flags);
@@ -1363,7 +1363,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
     if (old_type_val_to_struct_array)
         flex_array_free(old_type_val_to_struct_array);
     if (old_val_to_name_types)
-        kvfree(old_val_to_name_types);
+        flex_array_free(old_val_to_name_types);
 
 #ifdef KSU_SUSFS_HAS_TYPE_REGISTRATION
     susfs_add_sus_type(type_name, type->value);
