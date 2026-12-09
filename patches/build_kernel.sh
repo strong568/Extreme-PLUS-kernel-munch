@@ -703,6 +703,69 @@ int __weak ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *c
         print("  [+] Added !CONFIG_KSU_SUSFS fallback for fs/read_write.c -> drivers/kernelsu/core/init.c")
 
 # ------------------------------------------------------------------
+# 9e. SUSFS Inline preinit hook-site compat in fs/exec.c (4.19)
+# ------------------------------------------------------------------
+exec_path = "fs/exec.c"
+if os.path.isfile(exec_path):
+    ex_src = read_file(exec_path)
+    need_preinit_file = "ksu_setup_preinit_file" not in ex_src
+    need_post_exec = "ksu_preinit_handle_post_execveat" not in ex_src
+    if need_preinit_file or need_post_exec:
+        preinit_hook_code = """
+/* 4.19 compat: provide SUSFS Inline preinit hook sites in fs/exec.c */
+#if defined(CONFIG_KSU) && defined(CONFIG_KSU_SUSFS) && defined(CONFIG_KSU_HOOK_SUSFS_INLINE)
+#include <linux/fs.h>
+struct filename;
+extern void ksu_setup_preinit_file(struct file *file);
+extern int ksu_preinit_handle_post_execveat(int fd, struct filename *filename,
+\t\t\t\t\t\t   const char __user *const __user *argv,
+\t\t\t\t\t\t   const char __user *const __user *envp,
+\t\t\t\t\t\t   int flags);
+static void __maybe_unused ksu_compat419_exec_hooks(int fd, struct filename *filename,
+\t\t\t\t\t\t\t      struct file *file,
+\t\t\t\t\t\t\t      const char __user *const __user *argv,
+\t\t\t\t\t\t\t      const char __user *const __user *envp,
+\t\t\t\t\t\t\t      int flags)
+{
+\tif (file)
+\t\tksu_setup_preinit_file(file);
+\tif (filename)
+\t\t(void)ksu_preinit_handle_post_execveat(fd, filename, argv, envp, flags);
+}
+#endif
+"""
+        ex_src = insert_after_includes(ex_src, preinit_hook_code)
+        m_exec = re.search(
+            r"static\s+int\s+do_execveat_common\s*\([^)]*\)\s*\{",
+            ex_src,
+        )
+        if m_exec:
+            open_brace = m_exec.end() - 1
+            depth = 0
+            end_pos = -1
+            for idx in range(open_brace, len(ex_src)):
+                if ex_src[idx] == "{":
+                    depth += 1
+                elif ex_src[idx] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end_pos = idx
+                        break
+            if end_pos != -1:
+                body = ex_src[open_brace:end_pos]
+                ret_m = re.search(r"^[ \t]*return\s+[A-Za-z0-9_]+\s*;", body, re.MULTILINE)
+                if ret_m:
+                    ins_at = open_brace + ret_m.start()
+                    call_snippet = (
+                        "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_SUSFS) && defined(CONFIG_KSU_HOOK_SUSFS_INLINE)\n"
+                        "\tksu_compat419_exec_hooks(fd, filename, NULL, argv, envp, flags);\n"
+                        "#endif\n"
+                    )
+                    ex_src = ex_src[:ins_at] + call_snippet + ex_src[ins_at:]
+        write_file(exec_path, ex_src)
+        print("  [+] Added SUSFS Inline preinit hook sites -> fs/exec.c (4.19)")
+
+# ------------------------------------------------------------------
 # 10. Full Linux 4.19 SELinux Port (selinux/sepolicy.h, selinux/sepolicy.c,
 #     selinux/rules.c, feature/selinux_hide.c)
 # ------------------------------------------------------------------
@@ -2825,7 +2888,7 @@ build_target_os() {
     if [ "$ENABLE_KSU" -eq 1 ]; then
         echo "[*] Fast-check compiling SELinux headers + fs/namespace.o + fs/read_write.o + kernel/seccomp.o + ALL drivers/kernelsu/ objects first..."
         make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" prepare scripts
-        make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" security/selinux/avc.o fs/namespace.o fs/read_write.o kernel/seccomp.o
+        make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" security/selinux/avc.o fs/exec.o fs/namespace.o fs/read_write.o kernel/seccomp.o
         make -j"${TOTAL_CORES}" -k "${MAKE_OPTS[@]}" drivers/kernelsu/
         echo "✅ [SUCCESS] drivers/kernelsu/ compiled cleanly!"
     fi
