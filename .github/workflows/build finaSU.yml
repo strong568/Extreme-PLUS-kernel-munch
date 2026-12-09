@@ -1,4 +1,4 @@
-name: "🚀 Build EXTREME++ BMW Kernel (FinaSU SuSFS/NoSuSFS) & Publish Single Release"
+name: "🚀 Build BMW Perf Kernel (FinaSU SuSFS/NoSuSFS) & Publish Single Release"
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ on:
         description: 'Nguồn Kernel AstideLabs: android17-aptusitu | pr74_build125 (Build #125 pinned)'
         required: true
         type: choice
-        default: 'android17-aptusitu'
+        default: 'pr74_build125'
         options:
           - 'android17-aptusitu'
           - 'pr74_build125'
@@ -51,7 +51,7 @@ jobs:
   # JOB 1: BIÊN DỊCH KERNEL VỚI FINASU & LƯU ARTIFACTS
   # ============================================================================
   build_kernel:
-    name: "🔨 Compile EXTREME++ Kernel (FinaSU)"
+    name: "🔨 Compile BMW Perf Kernel (FinaSU)"
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     outputs:
@@ -272,10 +272,8 @@ jobs:
           GIT_HASH=$(git rev-parse --short=12 HEAD)
           echo "[*] Detected commit hash: g${GIT_HASH}"
 
-          # 1. Đặt EXTRAVERSION thành -perf-g<12 ký tự hash> (xóa sạch -cip/-st)
           sed -i -E "s|^EXTRAVERSION[[:space:]]*=.*|EXTRAVERSION = -perf-g${GIT_HASH}|" Makefile
 
-          # 2. Xóa sạch LOCALVERSION trong toàn bộ defconfig
           find arch/arm64/configs -maxdepth 1 -type f -name "*defconfig" | while read -r file; do
             sed -i '/CONFIG_LOCALVERSION_AUTO/d' "$file"
             echo '# CONFIG_LOCALVERSION_AUTO is not set' >> "$file"
@@ -283,13 +281,11 @@ jobs:
             echo 'CONFIG_LOCALVERSION=""' >> "$file"
           done
 
-          # 3. Chặn build_kernel.sh ghi đè lại LOCALVER (vd: -Extreme+Bal-Gaming-)
           if [ -f "build_kernel.sh" ]; then
             sed -i -E 's|^([[:space:]]*)LOCALVER=.*|\1LOCALVER=""|g' build_kernel.sh
             sed -i -E 's|--set-str[[:space:]]+LOCALVERSION[[:space:]]+[^[:space:]]+|--set-str LOCALVERSION "" -d LOCALVERSION_AUTO|g' build_kernel.sh
           fi
 
-          # 4. Vô hiệu hóa scripts/setlocalversion để không nối thêm hậu tố hay -dirty/+
           rm -f localversion*
           printf '#!/bin/sh\necho ""\n' > scripts/setlocalversion
           chmod +x scripts/setlocalversion
@@ -304,7 +300,7 @@ jobs:
           sudo mkswap /mnt/swapfile
           sudo swapon /mnt/swapfile
 
-      - name: "🔨 Compile EXTREME++ Kernel (FinaSU)"
+      - name: "🔨 Compile BMW Perf Kernel (FinaSU)"
         env:
           FINASU_REF: ${{ steps.compile_steps.outputs.FINASU_REF }}
           SUSFS_VER: ${{ steps.compile_steps.outputs.SUSFS_VER }}
@@ -320,7 +316,7 @@ jobs:
           done
 
           echo "✅ Built ZIP files:"
-          ls -lh EXTREME++*.zip
+          ls -lh BMW_Perf*.zip
 
       - name: "📦 Package Raw Kernel Images for HyperOS 4 (.img / dtb)"
         if: success()
@@ -348,9 +344,9 @@ jobs:
             find "$HYPEROS_BOOT" -maxdepth 1 -name "*.img" -exec cp -f {} "$IMG_DIR/" \; 2>/dev/null || true
 
             if [ "${{ steps.compile_steps.outputs.HAS_SUSFS }}" = "true" ]; then
-              RAW_ZIP_NAME="EXTREME++_HyperOS4_Raw_Images_FinaSU_SuSFS_${{ steps.compile_steps.outputs.SUSFS_VER }}_Build_${{ github.run_number }}.zip"
+              RAW_ZIP_NAME="BMW_Perf_HyperOS4_Raw_Images_FinaSU_SuSFS_${{ steps.compile_steps.outputs.SUSFS_VER }}_Build_${{ github.run_number }}.zip"
             else
-              RAW_ZIP_NAME="EXTREME++_HyperOS4_Raw_Images_FinaSU_${{ inputs.root_mode }}_Build_${{ github.run_number }}.zip"
+              RAW_ZIP_NAME="BMW_Perf_HyperOS4_Raw_Images_FinaSU_${{ inputs.root_mode }}_Build_${{ github.run_number }}.zip"
             fi
 
             (
@@ -371,13 +367,13 @@ jobs:
         with:
           name: kernel_release_assets
           path: |
-            kernel/EXTREME++*.zip
+            kernel/BMW_Perf*.zip
             raw_images/*.zip
             finasu_matched_apk/*.apk
           if-no-files-found: warn
 
   # ============================================================================
-  # JOB 2: TẢI APK MANAGERS + EKM, TẢI KERNEL ARTIFACT & PHÁT HÀNH CHUNG 1 RELEASE
+  # JOB 2: TẢI APK MANAGERS, TẢI KERNEL ARTIFACT & PHÁT HÀNH CHUNG 1 RELEASE
   # ============================================================================
   fetch_ksu_managers_and_release:
     name: "📲 Fetch APKs & Release Single Bundle (FinaSU Kernel + Managers)"
@@ -391,7 +387,7 @@ jobs:
           name: kernel_release_assets
           path: final_release_assets
 
-      - name: "🔍 Fetch All Manager APKs & EKM Companion App in Parallel"
+      - name: "🔍 Fetch All Manager APKs in Parallel"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -462,18 +458,6 @@ jobs:
             fi
           }
 
-          fetch_ekm_apk() {
-            local EKM_URL
-            EKM_URL=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/PandeyJI-9/extreme-kernel-manager/releases/latest" | jq -r '[ .assets[]? | select(.name | test("\\.apk$"; "i")) ] | first | .browser_download_url // empty')
-            if [ -n "$EKM_URL" ]; then
-              curl -fLSs -o "final_release_assets/EKM-Extreme-Kernel-Manager.apk" "$EKM_URL" || true
-            fi
-            if [ ! -s "final_release_assets/EKM-Extreme-Kernel-Manager.apk" ]; then
-              curl -fLSs -o "final_release_assets/EKM-Extreme-Kernel-Manager.apk" \
-                "https://github.com/PandeyJI-9/extreme-kernel-manager/releases/download/v2.1.0/EKM-Extreme-Kernel-Manager-v2.1.0.apk" || true
-            fi
-          }
-
           fetch_generic_action_apk() {
             local REPO="$1"
             local PREFIX="$2"
@@ -508,7 +492,6 @@ jobs:
             fetch_release_repo "$repo" &
           done
 
-          fetch_ekm_apk &
           fetch_generic_action_apk "LyraVoid/FinaSU"           "Action_FinaSU"   "manager|apk|finasu" &
           fetch_generic_action_apk "SukiSU-Ultra/SukiSU-Ultra" "Action_SukiSU"   "manager|apk|sukisu" &
           fetch_generic_action_apk "KOWX712/KernelSU"          "KOWX"            "manager|apk" &
@@ -521,9 +504,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.build_kernel.outputs.release_tag }}
-          name: "🔥 EXTREME++ BMW Edition (FinaSU) + Managers Bundle (Build #${{ github.run_number }})"
+          name: "🏎️ BMW Perf Kernel (FinaSU) + Managers Bundle (Build #${{ github.run_number }})"
           body: |
-            ### 🏎️ EXTREME++ Gaming Kernel (BMW Edition — FinaSU)
+            ### 🏎️ BMW Perf Kernel (FinaSU Edition)
             - **Device:** POCO F4 (`munch`)
             - **Kernel Source:** `${{ inputs.kernel_source }}`
             - **Patches Branch:** `${{ needs.build_kernel.outputs.patch_branch }}`
@@ -534,13 +517,8 @@ jobs:
             - **Embedded Cert:** `size=${{ needs.build_kernel.outputs.finasu_cert_size || 'default' }}` | `sha256=${{ needs.build_kernel.outputs.finasu_cert_hash || 'default' }}`
             - **Toolchain:** ZyC-Clang 16.0.6 + LLD
 
-            #### ✨ Dynamic In-Kernel Profiles (`/sys/kernel/extreme_profile`):
-            - 🚀 **Gaming [0]:** 3.19GHz Prime + 2.42GHz Gold (Peak 120 FPS)
-            - ⚖️ **Balanced [1]:** 2.84GHz Prime + 2.25GHz Gold (Zero Heat 90 FPS)
-            - 🔋 **Battery [2]:** 2.42GHz Prime + 1.96GHz Gold (All-Day SOT)
-
             ---
-            ### 📦 Trọn bộ Kernel Flash (.zip), Raw Images, EKM & Managers APKs (ARM64)
+            ### 📦 Trọn bộ Kernel Flash (.zip), Raw Images & Managers APKs (ARM64)
             Ưu tiên cài đúng file **`Matched_FinaSU_*.apk`** (hoặc `Release_FinaSU_*.apk`) để nhận đầy đủ quyền quản trị FinaSU, FolkZygisk, Sui và cấu hình SuSFS.
           files: |
             final_release_assets/**/*.zip
