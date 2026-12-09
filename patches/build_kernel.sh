@@ -2533,6 +2533,61 @@ rm -rf anykernel_template/.git
 find anykernel_template -type f -name "*.dreamless" -delete
 rm -f anykernel_template/*.dreamless anykernel_template/*.img anykernel_template/*dtb*
 
+
+patch_aosp_dt2w_focaltech() {
+    local ts_dir="drivers/input/touchscreen/focaltech_3658u"
+    [ -d "$ts_dir" ] || return 0
+
+    echo "[*] Patching FocalTech 3658u gesture & DT2W defaults for AOSP..."
+    python3 - << 'PYEOF'
+import os, re
+
+ts_dir = os.path.realpath("drivers/input/touchscreen/focaltech_3658u")
+
+cfg_h = os.path.join(ts_dir, "focaltech_config.h")
+if os.path.isfile(cfg_h):
+    s = open(cfg_h, "r", encoding="utf-8", errors="ignore").read()
+    s2 = re.sub(r"(#define\s+FTS_GESTURE_EN\s+)0", r"\g<1>1", s)
+    if s2 != s:
+        open(cfg_h, "w", encoding="utf-8").write(s2)
+        print("  [+] Enabled FTS_GESTURE_EN -> 1 in focaltech_config.h")
+
+gest_c = os.path.join(ts_dir, "focaltech_gesture.c")
+if os.path.isfile(gest_c):
+    s = open(gest_c, "r", encoding="utf-8", errors="ignore").read()
+    orig = s
+    # Ensure double tap & gesture mode are initialized when gesture is enabled on AOSP
+    s = re.sub(
+        r"(\bts_data->gesture_mode\s*=\s*)FTS_GESTURE_EN\s*;",
+        r"\1ENABLE;",
+        s,
+    )
+    if "ts_data->gesture_status |=" not in s and "fts_gesture_init(" in s:
+        s = re.sub(
+            r"(fts_gesture_init\s*\([^)]*\)\s*\{)",
+            r"\1\n#ifdef CONFIG_KSU\n\tts_data->gesture_status |= 0x01;\n#endif",
+            s,
+            count=1,
+        )
+    if s != orig:
+        open(gest_c, "w", encoding="utf-8").write(s)
+        print("  [+] Enabled default gesture_mode & double-tap bit in focaltech_gesture.c")
+
+core_c = os.path.join(ts_dir, "focaltech_core.c")
+if os.path.isfile(core_c):
+    s = open(core_c, "r", encoding="utf-8", errors="ignore").read()
+    orig = s
+    # Ensure fts_gesture_suspend runs when gesture_mode is set even if poweroff_on_sleep was toggled
+    s = s.replace(
+        "if (ts_data->gesture_mode && !ts_data->poweroff_on_sleep) {",
+        "if (ts_data->gesture_mode) {",
+    )
+    if s != orig:
+        open(core_c, "w", encoding="utf-8").write(s)
+        print("  [+] Ensured fts_gesture_suspend/resume triggers on gesture_mode in focaltech_core.c")
+PYEOF
+}
+
 # ==============================================================================
 # MODULAR BUILD FUNCTION (HyperOS vs AOSP)
 # ==============================================================================
@@ -2799,6 +2854,7 @@ build_target_os() {
             -d LTO_CLANG_THIN -d CFI_CLANG
     else
         echo "[*] Injecting Clean AOSP Subsystems (Android 16 & 17 Tested & Verified)..."
+        patch_aosp_dt2w_focaltech
         TITLE="BMW Perf [AOSP | FinaSU] | POCO F4 (munch)"
         ZIP_BASE="BMW_Perf_AOSP"
 
