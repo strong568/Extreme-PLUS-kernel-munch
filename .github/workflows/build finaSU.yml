@@ -1,4 +1,4 @@
-name: "🚀 Build BMW Perf Kernel (FinaSU SuSFS/NoSuSFS) & Publish Single Release"
+name: "🚀 Build BMW Perf Kernel (FinaSU + SuSFS 2.4.0) & Publish Single Release"
 
 on:
   workflow_dispatch:
@@ -9,11 +9,12 @@ on:
         type: string
         default: 'bmw_FinaSU'
       kernel_source:
-        description: 'Nguồn Kernel AstideLabs: android17-aptusitu | pr74_build125 (Build #125 pinned)'
+        description: 'Nguồn Kernel: aptkernel_susfs240 (SuSFS 2.4.0) | android17-aptusitu | pr74_build125'
         required: true
         type: choice
-        default: 'pr74_build125'
+        default: 'aptkernel_susfs240'
         options:
+          - 'aptkernel_susfs240'
           - 'android17-aptusitu'
           - 'pr74_build125'
       finasu_ref:
@@ -48,10 +49,10 @@ permissions:
 
 jobs:
   # ============================================================================
-  # JOB 1: BIÊN DỊCH KERNEL VỚI FINASU & LƯU ARTIFACTS
+  # JOB 1: BIÊN DỊCH KERNEL VỚI FINASU & SUSFS 2.4.0 + LƯU ARTIFACTS
   # ============================================================================
   build_kernel:
-    name: "🔨 Compile BMW Perf Kernel (FinaSU)"
+    name: "🔨 Compile BMW Perf Kernel (FinaSU + SuSFS 2.4.0)"
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     outputs:
@@ -225,9 +226,12 @@ jobs:
             git checkout --detach FETCH_HEAD
             test "$(git rev-parse HEAD)" = "fcf366797808bcc938a7248cded079cf6ea2e26d"
             cd ..
-          else
-            echo "[*] Cloning branch android17-aptusitu..."
+          elif [ "${{ inputs.kernel_source }}" = "android17-aptusitu" ]; then
+            echo "[*] Cloning upstream branch android17-aptusitu..."
             git clone --depth=1 -b android17-aptusitu https://github.com/AstideLabs/android_kernel_xiaomi_sm8250 kernel
+          else
+            echo "[*] Cloning strong568/APTKernel_android_kernel_xiaomi_sm8250 (android17-aptusitu, SuSFS 2.4.0)..."
+            git clone --depth=1 -b android17-aptusitu https://github.com/strong568/APTKernel_android_kernel_xiaomi_sm8250 kernel
           fi
 
       - name: "⚙️ Inject Build Script & Configure FinaSU / SuSFS Naming"
@@ -241,8 +245,12 @@ jobs:
 
           SUSFS_VER=$(grep -rhPo '#define\s+SUSFS_VERSION\s+"\K[^"]+' kernel/include/linux/susfs*.h 2>/dev/null | head -n 1 || true)
           if [ -z "$SUSFS_VER" ]; then
-            SUSFS_VER=$(grep -oP 'SuSFS \Kv[0-9]+\.[0-9]+\.[0-9]+' kernel/build_kernel.sh | head -n 1 || echo "v2.3.0")
+            SUSFS_VER=$(grep -oP 'SuSFS \Kv[0-9]+\.[0-9]+\.[0-9]+' kernel/build_kernel.sh | head -n 1 || echo "v2.4.0")
           fi
+          case "$SUSFS_VER" in
+            v*) ;;
+            *) SUSFS_VER="v${SUSFS_VER}" ;;
+          esac
           echo "[*] Detected SuSFS Version: $SUSFS_VER"
           echo "[*] Selected FinaSU Ref   : $FINASU_REF"
 
@@ -504,11 +512,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.build_kernel.outputs.release_tag }}
-          name: "🏎️ BMW Perf Kernel (FinaSU) + Managers Bundle (Build #${{ github.run_number }})"
+          name: "🏎️ BMW Perf Kernel (FinaSU + SuSFS 2.4.0) + Managers Bundle (Build #${{ github.run_number }})"
           body: |
             ### 🏎️ BMW Perf Kernel (FinaSU Edition)
             - **Device:** POCO F4 (`munch`)
-            - **Kernel Source:** `${{ inputs.kernel_source }}`
+            - **Kernel Source:** `${{ inputs.kernel_source }}` (`strong568/APTKernel_android_kernel_xiaomi_sm8250`)
             - **Patches Branch:** `${{ needs.build_kernel.outputs.patch_branch }}`
             - **Root Engine:** `LyraVoid/FinaSU` (`${{ needs.build_kernel.outputs.finasu_ref }}`)
             - **Root Mode:** `${{ inputs.root_mode }}`
