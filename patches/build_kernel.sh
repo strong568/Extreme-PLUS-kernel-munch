@@ -158,6 +158,7 @@ cfg_disable_if_exists() {
 # 3. FinaSU Setup Function (LyraVoid/FinaSU) & 4.19 Compatibility Patch
 # ------------------------------------------
 patch_finasu_419_compat() {
+    # 1. Fix missing MODULE_IMPORT_NS on Linux 4.19
     if [ -f "drivers/kernelsu/core/init.c" ] && ! grep -rq "MODULE_IMPORT_NS" include/linux/module*.h 2>/dev/null; then
         python3 -c '
 p = "drivers/kernelsu/core/init.c"
@@ -174,7 +175,56 @@ if "#ifndef MODULE_IMPORT_NS" not in s:
     print("✅ Added MODULE_IMPORT_NS fallback macro to drivers/kernelsu/core/init.c")
 '
     fi
+
+    # 2. Fix Linux 4.19 missing file_operations.iopoll / remap_file_range / REMAP_FILE_DEDUP in file_wrapper.c
+    if [ -f "drivers/kernelsu/infra/file_wrapper.c" ]; then
+        python3 -c '
+import re
+
+p = "drivers/kernelsu/infra/file_wrapper.c"
+with open(p, "r") as f:
+    s = f.read()
+
+ver_hdr = "#include <linux/version.h>\n"
+if "#include <linux/version.h>" not in s:
+    s = ver_hdr + s
+
+# Guard iopoll calls/assignments under LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)
+s = re.sub(
+    r"return\s+orig->f_op->iopoll\s*\(\s*([^,]+)\s*,\s*([^)]+)\s*\)\s*;",
+    r"#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)\n\treturn orig->f_op->iopoll(\1, \2);\n#else\n\treturn -EOPNOTSUPP;\n#endif",
+    s,
+)
+
+s = re.sub(
+    r"([A-Za-z0-9_>.-]+)\s*=\s*([A-Za-z0-9_>.-]+)\s*\?\s*([A-Za-z0-9_>.-]+)\s*:\s*NULL\s*;",
+    r"#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)\n\t\1 = \2 ? \3 : NULL;\n#else\n\t\1 = NULL;\n#endif",
+    s,
+)
+
+# Guard remap_file_range / REMAP_FILE_DEDUP block under LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)
+if "REMAP_FILE_DEDUP" in s or "remap_file_range" in s:
+    s = re.sub(
+        r"([ \t]*)if\s*\(\s*remap_flags\s*&\s*REMAP_FILE_DEDUP\s*\)\s*\{.*?\n\1return\s+orig->f_op->remap_file_range\([^;]*\);\s*\n",
+        lambda m: (
+            f"{m.group(1)}#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)\n"
+            + m.group(0)
+            + f"{m.group(1)}#else\n"
+            f"{m.group(1)}\t(void)file_in; (void)pos_in; (void)file_out; (void)pos_out; (void)len; (void)remap_flags;\n"
+            f"{m.group(1)}\treturn -EOPNOTSUPP;\n"
+            f"{m.group(1)}#endif\n"
+        ),
+        s,
+        flags=re.DOTALL,
+    )
+
+with open(p, "w") as f:
+    f.write(s)
+print("✅ Patched drivers/kernelsu/infra/file_wrapper.c for Linux 4.19 compatibility")
+'
+    fi
 }
+
 
 inject_finasu() {
     if find_ksu_kconfig; then
