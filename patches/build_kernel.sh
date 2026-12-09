@@ -602,7 +602,7 @@ has_selinux_policy_struct = header_contains(
 if not has_selinux_policy_struct:
     print("  [*] Linux 4.19 SELinux architecture detected (no struct selinux_policy); writing native 4.19 SELinux layer...")
 
-    sepolicy_h_419 = """#ifndef __KSU_H_SEPOLICY
+    sepolicy_h_419 = r"""#ifndef __KSU_H_SEPOLICY
 #define __KSU_H_SEPOLICY
 
 #include <linux/types.h>
@@ -614,6 +614,8 @@ struct selinux_policy {
     struct sidtab *sidtab;
     u32 latest_granting;
 };
+
+extern struct selinux_policy *backup_sepolicy;
 
 struct selinux_policy *ksu_dup_sepolicy(struct selinux_policy *old_pol);
 void ksu_destroy_sepolicy(struct selinux_policy *orig);
@@ -654,7 +656,8 @@ bool ksu_genfscon(struct policydb *db, const char *fs_name, const char *path, co
 #endif
 """
 
-    sepolicy_c_419 = """#include "ss/avtab.h"
+    sepolicy_c_419 = r"""#include "security.h"
+#include "ss/avtab.h"
 #include "ss/constraint.h"
 #include "ss/ebitmap.h"
 #include "ss/hashtab.h"
@@ -715,24 +718,20 @@ static u32 ksu_original_types_generation;
 #define symtab_search(s, name) hashtab_search((s)->table, (void *)(name))
 #define symtab_insert(s, name, datum) hashtab_insert((s)->table, name, datum)
 
-static void *ksu_kvrealloc_compat(const void *p, size_t oldsize, size_t newsize, gfp_t flags)
+static void *ksu_kvrealloc_copy(const void *p, size_t oldsize, size_t newsize, gfp_t flags)
 {
     void *newp;
 
-    if (oldsize >= newsize)
-        return (void *)p;
     newp = kvmalloc(newsize, flags);
     if (!newp)
         return NULL;
     if (p && oldsize)
         memcpy(newp, p, oldsize);
-    kvfree(p);
     return newp;
 }
-#define ksu_kvrealloc(p, new_size, old_size) ksu_kvrealloc_compat(p, old_size, new_size, GFP_KERNEL)
 
-static struct flex_array *ksu_flex_array_realloc(struct flex_array *old_fa, size_t elem_size,
-                                                 unsigned int old_elems, unsigned int new_elems)
+static struct flex_array *ksu_flex_array_clone_grow(struct flex_array *old_fa, size_t elem_size,
+                                                    unsigned int old_elems, unsigned int new_elems)
 {
     struct flex_array *new_fa;
     unsigned int idx;
@@ -750,7 +749,6 @@ static struct flex_array *ksu_flex_array_realloc(struct flex_array *old_fa, size
             if (src)
                 flex_array_put(new_fa, idx, src, GFP_KERNEL);
         }
-        flex_array_free(old_fa);
     }
     return new_fa;
 }
@@ -903,7 +901,7 @@ static bool add_rule(struct policydb *db, const char *s, const char *t, const ch
 
     if (p) {
         if (c == NULL) {
-            pr_info("No class is specified, cannot add perm [%s] \n", p);
+            pr_info("No class is specified, cannot add perm [%s]\n", p);
             return false;
         }
 
@@ -1184,6 +1182,9 @@ static bool add_filename_trans(struct policydb *db, const char *s, const char *t
     struct filename_trans_datum *datum;
     int rc;
 
+    if (!db->filename_trans)
+        return false;
+
     src = symtab_search(&db->p_types, s);
     if (src == NULL) {
         pr_warn("source type %s does not exist\n", s);
@@ -1255,12 +1256,14 @@ static bool add_genfscon(struct policydb *db, const char *fs_name, const char *p
 static bool add_type(struct policydb *db, const char *type_name, bool attr)
 {
     struct type_datum *type = symtab_search(&db->p_types, type_name);
-    u32 value;
+    u32 old_nprim, value;
     char *key;
-    struct flex_array *new_type_attr_map_array;
-    struct flex_array *new_type_val_to_struct;
-    char **new_val_to_name_types;
+    struct flex_array *new_type_attr_map_array, *old_type_attr_map_array;
+    struct flex_array *new_type_val_to_struct_array, *old_type_val_to_struct_array;
+    char **new_val_to_name_types, **old_val_to_name_types;
     struct ebitmap empty_eb;
+    bool is_live_ss = (selinux_state.ss && db == &selinux_state.ss->policydb);
+    unsigned long flags = 0;
     int i;
 
     if (type) {
@@ -1268,7 +1271,8 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
         return true;
     }
 
-    value = ++db->p_types.nprim;
+    old_nprim = db->p_types.nprim;
+    value = old_nprim + 1;
     type = (struct type_datum *)kzalloc(sizeof(struct type_datum), GFP_KERNEL);
     if (!type) {
         pr_err("add_type: alloc type_datum failed.\n");
@@ -1286,50 +1290,80 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
         return false;
     }
 
-    if (symtab_insert(&db->p_types, key, type)) {
-        pr_err("add_type: insert symtab failed.\n");
+    new_type_attr_map_array =
+        ksu_flex_array_clone_grow(db->type_attr_map_array, sizeof(struct ebitmap), old_nprim, value);
+    if (!new_type_attr_map_array) {
+        pr_err("add_type: alloc type_attr_map_array failed\n");
         kfree(key);
         kfree(type);
         return false;
     }
 
-    new_type_attr_map_array =
-        ksu_flex_array_realloc(db->type_attr_map_array, sizeof(struct ebitmap), value - 1, value);
-    if (!new_type_attr_map_array) {
-        pr_err("add_type: alloc type_attr_map_array failed\n");
-        return false;
-    }
-
-    new_type_val_to_struct =
-        ksu_flex_array_realloc(db->type_val_to_struct, sizeof(struct type_datum *), value - 1, value);
-    if (!new_type_val_to_struct) {
-        pr_err("add_type: alloc type_val_to_struct failed\n");
+    new_type_val_to_struct_array =
+        ksu_flex_array_clone_grow(db->type_val_to_struct_array, sizeof(struct type_datum *), old_nprim, value);
+    if (!new_type_val_to_struct_array) {
+        pr_err("add_type: alloc type_val_to_struct_array failed\n");
+        flex_array_free(new_type_attr_map_array);
+        kfree(key);
+        kfree(type);
         return false;
     }
 
     new_val_to_name_types =
-        ksu_kvrealloc(db->sym_val_to_name[SYM_TYPES], sizeof(char *) * value, sizeof(char *) * (value - 1));
+        ksu_kvrealloc_copy(db->sym_val_to_name[SYM_TYPES], sizeof(char *) * old_nprim, sizeof(char *) * value, GFP_KERNEL);
     if (!new_val_to_name_types) {
         pr_err("add_type: alloc val_to_name failed\n");
+        flex_array_free(new_type_val_to_struct_array);
+        flex_array_free(new_type_attr_map_array);
+        kfree(key);
+        kfree(type);
         return false;
     }
 
-    db->type_attr_map_array = new_type_attr_map_array;
     ebitmap_init(&empty_eb);
     ebitmap_set_bit(&empty_eb, value - 1, 1);
-    flex_array_put(db->type_attr_map_array, value - 1, &empty_eb, GFP_KERNEL);
+    flex_array_put(new_type_attr_map_array, value - 1, &empty_eb, GFP_KERNEL);
+    flex_array_put_ptr(new_type_val_to_struct_array, value - 1, type, GFP_KERNEL);
+    new_val_to_name_types[value - 1] = key;
 
-    db->type_val_to_struct = new_type_val_to_struct;
-    flex_array_put_ptr(db->type_val_to_struct, value - 1, type, GFP_KERNEL);
+    if (is_live_ss)
+        write_lock_irqsave(&selinux_state.ss->policy_rwlock, flags);
 
+    if (symtab_insert(&db->p_types, key, type)) {
+        if (is_live_ss)
+            write_unlock_irqrestore(&selinux_state.ss->policy_rwlock, flags);
+        pr_err("add_type: insert symtab failed.\n");
+        kvfree(new_val_to_name_types);
+        flex_array_free(new_type_val_to_struct_array);
+        flex_array_free(new_type_attr_map_array);
+        kfree(key);
+        kfree(type);
+        return false;
+    }
+
+    old_type_attr_map_array = db->type_attr_map_array;
+    old_type_val_to_struct_array = db->type_val_to_struct_array;
+    old_val_to_name_types = db->sym_val_to_name[SYM_TYPES];
+
+    db->type_attr_map_array = new_type_attr_map_array;
+    db->type_val_to_struct_array = new_type_val_to_struct_array;
     db->sym_val_to_name[SYM_TYPES] = new_val_to_name_types;
-    db->sym_val_to_name[SYM_TYPES][value - 1] = key;
+    db->p_types.nprim = value;
 
     for (i = 0; i < db->p_roles.nprim; ++i) {
-        struct role_datum *role = flex_array_get_ptr(db->role_val_to_struct, i);
-        if (role)
-            ebitmap_set_bit(&role->types, value - 1, 1);
+        if (db->role_val_to_struct && db->role_val_to_struct[i])
+            ebitmap_set_bit(&db->role_val_to_struct[i]->types, value - 1, 1);
     }
+
+    if (is_live_ss)
+        write_unlock_irqrestore(&selinux_state.ss->policy_rwlock, flags);
+
+    if (old_type_attr_map_array)
+        flex_array_free(old_type_attr_map_array);
+    if (old_type_val_to_struct_array)
+        flex_array_free(old_type_val_to_struct_array);
+    if (old_val_to_name_types)
+        kvfree(old_val_to_name_types);
 
 #ifdef KSU_SUSFS_HAS_TYPE_REGISTRATION
     susfs_add_sus_type(type_name, type->value);
@@ -1403,7 +1437,7 @@ static bool add_typeattribute(struct policydb *db, const char *type, const char 
         pr_info("attribute %s does not exist\n", type);
         return false;
     } else if (!attr_d->attribute) {
-        pr_info("type %s is not an attribute \n", attr);
+        pr_info("type %s is not an attribute\n", attr);
         return false;
     }
 
@@ -1554,7 +1588,7 @@ bool ksu_genfscon(struct policydb *db, const char *fs_name, const char *path, co
     return add_genfscon(db, fs_name, path, ctx);
 }
 
-// ======== sepolicy (Linux 4.19 policydb clone) ========
+// ======== sepolicy (Linux 4.19 helpers) ========
 
 void ksu_destroy_sepolicy(struct selinux_policy *pol)
 {
@@ -1566,77 +1600,17 @@ void ksu_destroy_sepolicy(struct selinux_policy *pol)
 
 struct selinux_policy *ksu_dup_sepolicy(struct selinux_policy *old_pol)
 {
-    int ret;
-    size_t len;
-    struct selinux_policy *new_pol;
-    void *data;
-    struct policy_file fp;
-
-    if (!old_pol)
-        return ERR_PTR(-EINVAL);
-
-    len = old_pol->policydb.len + (size_t)old_pol->policydb.p_types.nprim * (sizeof(u32) + sizeof(u64));
-    data = vmalloc(len);
-    if (!data) {
-        pr_err("alloc policy buffer len %zu\n", len);
-        return ERR_PTR(-ENOMEM);
-    }
-
-    fp.data = data;
-    fp.len = len;
-
-    ret = policydb_write(&old_pol->policydb, &fp);
-    if (ret) {
-        pr_err("sepolicy: policydb_write: %d\n", ret);
-        goto out_free_data;
-    }
-    len -= fp.len;
-
-    static const size_t kConfigOff = 20;
-    if (len >= kConfigOff + sizeof(u32)) {
-        u32 *config_ptr = (u32 *)((unsigned long)data + kConfigOff);
-        if (old_pol->policydb.android_netlink_route)
-            *config_ptr |= POLICYDB_CONFIG_ANDROID_NETLINK_ROUTE;
-        if (old_pol->policydb.android_netlink_getneigh)
-            *config_ptr |= POLICYDB_CONFIG_ANDROID_NETLINK_GETNEIGH;
-    }
-
-    new_pol = kzalloc(sizeof(*new_pol), GFP_KERNEL);
-    if (!new_pol) {
-        ret = -ENOMEM;
-        pr_err("sepolicy: alloc new pol\n");
-        goto out_free_data;
-    }
-    new_pol->latest_granting = old_pol->latest_granting;
-
-    fp.data = data;
-    fp.len = len;
-
-    ret = policydb_read(&new_pol->policydb, &fp);
-    if (ret) {
-        pr_err("sepolicy: policydb_read: %d\n", ret);
-        goto out_free_policydb;
-    }
-    new_pol->policydb.len = len;
-    kvfree(data);
-
-    return new_pol;
-
-out_free_policydb:
-    kfree(new_pol);
-out_free_data:
-    kvfree(data);
-    return ERR_PTR(ret);
+    return ERR_PTR(-EOPNOTSUPP);
 }
 """
 
-    rules_c_419 = """#include "linux/rcupdate.h"
+    rules_c_419 = r"""#include "linux/rcupdate.h"
 #include "security.h"
 #include <linux/uaccess.h>
 #include <linux/types.h>
 #include <linux/version.h>
 #include <linux/lockdep.h>
-#include <linux/rwsem.h>
+#include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 
@@ -1648,7 +1622,8 @@ out_free_data:
 #include "linux/lsm_audit.h" // IWYU pragma: keep
 #include "xfrm.h"
 
-struct selinux_policy *backup_sepolicy;
+struct selinux_policy *backup_sepolicy = NULL;
+static DEFINE_MUTEX(ksu_sepolicy_mutex);
 
 #define ALL NULL
 
@@ -1739,7 +1714,6 @@ void apply_kernelsu_rules(void)
 {
     struct selinux_ss *ss = selinux_state.ss;
     struct policydb *db;
-    struct selinux_policy live_snapshot;
     u32 new_seqno;
 
     if (!ss) {
@@ -1751,47 +1725,13 @@ void apply_kernelsu_rules(void)
         pr_info("SELinux permissive or disabled, apply rules!\n");
     }
 
-    write_lock_irq(&ss->policy_rwlock);
+    mutex_lock(&ksu_sepolicy_mutex);
 
     db = &ss->policydb;
-    memset(&live_snapshot, 0, sizeof(live_snapshot));
-    live_snapshot.policydb = *db;
-    live_snapshot.sidtab = &ss->sidtab;
-    live_snapshot.latest_granting = ss->latest_granting;
-
-    if (!backup_sepolicy) {
-        backup_sepolicy = ksu_dup_sepolicy(&live_snapshot);
-        if (IS_ERR(backup_sepolicy)) {
-            pr_err("failed to create backup sepolicy: %ld\n", PTR_ERR(backup_sepolicy));
-            backup_sepolicy = NULL;
-        } else {
-            backup_sepolicy->sidtab = kzalloc(sizeof(*backup_sepolicy->sidtab), GFP_ATOMIC);
-            if (!backup_sepolicy->sidtab) {
-                ksu_destroy_sepolicy(backup_sepolicy);
-                backup_sepolicy = NULL;
-            } else {
-                int ret = policydb_load_isids(&backup_sepolicy->policydb, backup_sepolicy->sidtab);
-                if (ret) {
-                    kfree(backup_sepolicy->sidtab);
-                    ksu_destroy_sepolicy(backup_sepolicy);
-                    backup_sepolicy = NULL;
-                } else {
-                    pr_info("backup sepolicy success! latest_granting=%d\n", backup_sepolicy->latest_granting);
-                }
-            }
-        }
-    }
+    ksu_apply_default_rules(db);
 
     new_seqno = ss->latest_granting + 1;
-#if !defined(CONFIG_KSU_SUSFS) || !defined(KSU_SUSFS_HAS_TYPE_REGISTRATION)
-    if (backup_sepolicy)
-        ksu_set_original_types(db, &backup_sepolicy->policydb, new_seqno);
-#endif
-
-    ksu_apply_default_rules(db);
     ss->latest_granting = new_seqno;
-
-    write_unlock_irq(&ss->policy_rwlock);
 
 #ifdef KSU_SUSFS_HAS_TYPE_REGISTRATION
     reset_avc_cache(0);
@@ -1801,6 +1741,8 @@ void apply_kernelsu_rules(void)
 #ifdef CONFIG_KSU_SUSFS
     susfs_set_batch_sid();
 #endif
+
+    mutex_unlock(&ksu_sepolicy_mutex);
 }
 
 #define KSU_SEPOLICY_MAX_BATCH_SIZE (8U * 1024U * 1024U)
@@ -2040,7 +1982,7 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
     int ret;
     int success_cmd_count;
     u32 cmd_index;
-    u32 old_seqno, new_seqno;
+    u32 new_seqno;
 
     if (!ss || !user_data || !data_len)
         return -EINVAL;
@@ -2060,7 +2002,7 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
     if (!getenforce())
         pr_info("SELinux permissive or disabled when handle policy!\n");
 
-    write_lock_irq(&ss->policy_rwlock);
+    mutex_lock(&ksu_sepolicy_mutex);
 
     db = &ss->policydb;
     cursor.cur = payload;
@@ -2104,33 +2046,28 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
         cmd_index++;
     }
 
-    old_seqno = ss->latest_granting;
-    new_seqno = old_seqno + 1;
-#if !defined(CONFIG_KSU_SUSFS) || !defined(KSU_SUSFS_HAS_TYPE_REGISTRATION)
-    ksu_advance_original_types(db, db, old_seqno, new_seqno);
-#endif
+    new_seqno = ss->latest_granting + 1;
     ss->latest_granting = new_seqno;
     ret = success_cmd_count;
-
-out_unlock:
-    write_unlock_irq(&ss->policy_rwlock);
 
 #ifdef KSU_SUSFS_HAS_TYPE_REGISTRATION
     reset_avc_cache(0);
 #else
-    reset_avc_cache(ss->latest_granting);
+    reset_avc_cache(new_seqno);
 #endif
 #ifdef CONFIG_KSU_SUSFS
     susfs_set_batch_sid();
 #endif
 
+out_unlock:
+    mutex_unlock(&ksu_sepolicy_mutex);
 out_free:
     kvfree(payload);
     return ret;
 }
 """
 
-    selinux_hide_c_419 = """#include "selinux_hide.h"
+    selinux_hide_c_419 = r"""#include "selinux_hide.h"
 #include "selinux/sepolicy.h"
 #include "selinux/selinux.h"
 #include "klog.h" // IWYU pragma: keep
