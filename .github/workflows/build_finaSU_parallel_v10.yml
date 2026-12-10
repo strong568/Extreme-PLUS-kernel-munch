@@ -1,4 +1,4 @@
-name: "🚀 Build BMW Perf Kernel v10 (FinaSU Multi-Manager + SuSFS) & Publish Release"
+name: "🚀 Build BMW Perf Kernel v10 (FinaSU Multi-Manager + SuSFS) [ Parallel Matrix ] & Publish Release"
 
 on:
   workflow_dispatch:
