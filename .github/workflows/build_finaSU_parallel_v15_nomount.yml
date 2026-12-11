@@ -446,9 +446,9 @@ jobs:
 
           rm -f localversion*
           cat <<'EOF' > scripts/setlocalversion
-#!/bin/sh
-echo ""
-EOF
+          #!/bin/sh
+          echo ""
+          EOF
           chmod +x scripts/setlocalversion
 
       - name: "💾 Allocate 10GB Swap Memory"
