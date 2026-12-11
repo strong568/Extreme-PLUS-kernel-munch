@@ -780,7 +780,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.release_tag }}
-          name: "🏎️ BMW Perf Kernel v13 (Multi-Manager + AOSP DT2W Fix + Raw Images + NoMount) - Build #${{ github.run_number }}"
+          name: "🏎️ BMW Perf Kernel v13 (Multi-Manager + AOSP DT2W Fix + Raw Images${{ needs.prepare.outputs.enable_nomount == '1' && ' + NoMount' || '' }}) - Build #${{ github.run_number }}"
           body_path: /tmp/release_body.md
           files: |
             final_release_assets/**/*.zip
@@ -789,3 +789,5 @@ jobs:
           prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          
+
