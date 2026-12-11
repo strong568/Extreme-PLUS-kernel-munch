@@ -2725,20 +2725,18 @@ if os.path.isfile(cfg_h):
         open(cfg_h, "w", encoding="utf-8").write(s2)
         print("  [+] Enabled FTS_GESTURE_EN -> 1 in focaltech_config.h")
 
-# 2. Đồng bộ trạng thái khởi tạo + sysfs + xiaomi_touch trong focaltech_gesture.c
+# 2. Đồng bộ trạng thái khởi tạo + sysfs + gesture_status trong focaltech_gesture.c
 gest_c = os.path.join(ts_dir, "focaltech_gesture.c")
 if os.path.isfile(gest_c):
     s = open(gest_c, "r", encoding="utf-8", errors="ignore").read()
     orig = s
 
-    # 2a. Khởi tạo mặc định BẬT đồng bộ cả 2 cờ khi boot (khớp với công tắc bật mặc định của AOSP)
     s = re.sub(
         r"(\bts_data->gesture_mode\s*=\s*)FTS_GESTURE_EN\s*;",
         r"\1ENABLE;\n\tts_data->gesture_status |= 0x01;",
         s,
     )
 
-    # 2b. Đồng bộ trong sysfs fts_gesture_mode_store
     def patch_store(m):
         head, body, tail = m.group(1), m.group(2), m.group(3)
         if "v14_dt2w_sync" in body:
@@ -2762,7 +2760,6 @@ if os.path.isfile(gest_c):
         flags=re.DOTALL,
     )
 
-    # 2c. Đồng bộ mọi chỗ cập nhật gesture_status (xiaomi_touch HAL / fts_update_gesture_state)
     def sync_gesture_status_assign(m):
         stmt = m.group(0)
         if "v14_status_sync" in stmt:
@@ -2778,7 +2775,6 @@ if os.path.isfile(gest_c):
         s,
     )
 
-    # 2d. Kiểm tra đồng bộ ngay đầu fts_gesture_suspend (sau khai báo biến C90)
     def patch_gesture_suspend(m):
         head, body, tail = m.group(1), m.group(2), m.group(3)
         if "v14_check_mode_before_suspend" in body:
@@ -2821,20 +2817,48 @@ if os.path.isfile(gest_c):
         open(gest_c, "w", encoding="utf-8").write(s)
         print("  [+] Patched focaltech_gesture.c with bidirectional DT2W state sync")
 
-# 3. Đồng bộ cũng trong focaltech_core.c (nếu xiaomi_touch callback nằm ở core.c)
+# 3. Thay thế chuẩn các biểu thức if (... gesture_mode ...) bằng bộ đếm ngoặc cân bằng
 core_c = os.path.join(ts_dir, "focaltech_core.c")
 if os.path.isfile(core_c):
     s = open(core_c, "r", encoding="utf-8", errors="ignore").read()
     orig = s
 
-    # Bỏ qua poweroff_on_sleep nhưng bắt buộc cả gesture_mode == ENABLE và bit 0x01
-    s = re.sub(
-        r"if\s*\(\s*ts_data->gesture_mode(?:\s*==\s*ENABLE)?(?:\s*&&\s*!ts_data->poweroff_on_sleep)?\s*\)",
-        "if (ts_data->gesture_mode == ENABLE && (ts_data->gesture_status & 0x01))",
-        s,
-    )
+    def replace_balanced_gesture_ifs(src):
+        out = []
+        i = 0
+        n = len(src)
+        while i < n:
+            m = re.search(r"\bif\s*\(", src[i:])
+            if not m:
+                out.append(src[i:])
+                break
+            start = i + m.start()
+            open_paren = i + m.end() - 1
+            depth = 0
+            end_paren = -1
+            for j in range(open_paren, n):
+                if src[j] == "(":
+                    depth += 1
+                elif src[j] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        end_paren = j
+                        break
+            if end_paren == -1:
+                out.append(src[i:])
+                break
+            cond_body = src[open_paren + 1:end_paren]
+            if "gesture_mode" in cond_body:
+                out.append(src[i:start])
+                out.append("if (ts_data->gesture_mode == ENABLE && (ts_data->gesture_status & 0x01))")
+                i = end_paren + 1
+            else:
+                out.append(src[i:end_paren + 1])
+                i = end_paren + 1
+        return "".join(out)
 
-    # Nếu xiaomi_touch nằm trong focaltech_core.c và cập nhật gesture_status, đồng bộ luôn gesture_mode
+    s = replace_balanced_gesture_ifs(s)
+
     def sync_core_status(m):
         stmt = m.group(0)
         if "v14_core_status_sync" in stmt:
@@ -2852,7 +2876,7 @@ if os.path.isfile(core_c):
 
     if s != orig:
         open(core_c, "w", encoding="utf-8").write(s)
-        print("  [+] Patched focaltech_core.c for consistent DT2W suspend/resume & HAL sync")
+        print("  [+] Patched focaltech_core.c with balanced-parenthesis gesture check & HAL sync")
 PYEOF
 }
 
