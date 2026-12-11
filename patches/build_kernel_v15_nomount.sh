@@ -249,13 +249,12 @@ user_hashes = [
     if re.fullmatch(r"[0-9a-fA-F]{64}", h.strip())
 ]
 
-arr_m = re.search(r"(static\s+apk_sign_key_t\s+apk_sign_keys\[\]\s*=\s*\{)(.*?)(
-\};)", s, re.DOTALL)
+arr_m = re.search(r"(static\s+apk_sign_key_t\s+apk_sign_keys\[\]\s*=\s*\{)(.*?)(\n\};)", s, re.DOTALL)
 if arr_m:
     prefix, body, suffix = arr_m.group(1), arr_m.group(2), arr_m.group(3)
     new_body = re.sub(
         r'(\{\s*0x[0-9a-fA-F]+,\s*"[0-9a-fA-F]{64}",\s*)0(\s*,\s*"[^"]+"\s*\})',
-        r'APK_SIGN_FLAG_TRUSTED',
+        r'\1APK_SIGN_FLAG_TRUSTED\2',
         body,
     )
     extra_entries = []
@@ -268,9 +267,7 @@ if arr_m:
             f'    {{ 0, "{h}", APK_SIGN_FLAG_TRUSTED, "Engine_Extra_{idx}" }},'
         )
     if extra_entries and "Engine_Matched" not in new_body:
-        new_body = new_body.rstrip() + "
-" + "
-".join(extra_entries)
+        new_body = new_body.rstrip() + "\n" + "\n".join(extra_entries)
     s = s[:arr_m.start()] + prefix + new_body + suffix + s[arr_m.end():]
 
 all_match_hashes = []
@@ -279,74 +276,39 @@ for h in ([cert_hash_raw] + user_hashes + backup_hashes):
         all_match_hashes.append(h)
 
 if all_match_hashes and "finasu_matched_sha256_list" not in s:
-    arr_str = ",
-    ".join(f'"{h}"' for h in all_match_hashes)
+    arr_str = ",\n    ".join(f'"{h}"' for h in all_match_hashes)
     helper_code = (
-        "/* Matched FinaSU / HyperSU & backup manager SHA-256 list */
-"
-        "static const char *const finasu_matched_sha256_list[] = {
-    " + arr_str + "
-};
-
-"
-        "static bool finasu_is_matched_hash(const char *sha256_str)
-"
-        "{
-"
-        "    int idx;
-"
-        "    if (!sha256_str)
-"
-        "        return false;
-"
-        "    for (idx = 0; idx < (int)ARRAY_SIZE(finasu_matched_sha256_list); idx++) {
-"
-        "        if (strcasecmp(finasu_matched_sha256_list[idx], sha256_str) == 0)
-"
-        "            return true;
-"
-        "    }
-"
-        "    return false;
-"
-        "}
-
-"
+        "/* Matched FinaSU / HyperSU & backup manager SHA-256 list */\n"
+        "static const char *const finasu_matched_sha256_list[] = {\n    " + arr_str + "\n};\n\n"
+        "static bool finasu_is_matched_hash(const char *sha256_str)\n"
+        "{\n"
+        "    int idx;\n"
+        "    if (!sha256_str)\n"
+        "        return false;\n"
+        "    for (idx = 0; idx < (int)ARRAY_SIZE(finasu_matched_sha256_list); idx++) {\n"
+        "        if (strcasecmp(finasu_matched_sha256_list[idx], sha256_str) == 0)\n"
+        "            return true;\n"
+        "    }\n"
+        "    return false;\n"
+        "}\n\n"
     )
     cb_m = re.search(r"static\s+bool\s+check_block\s*\([^)]*\)\s*\{", s)
     if cb_m:
         s = s[:cb_m.start()] + helper_code + s[cb_m.start():]
-        end_cb = re.search(r"(
-#endif
-
-    return false;
-\})", s)
+        end_cb = re.search(r"(\n#endif\n\n    return false;\n\})", s)
         if end_cb:
             hook_code = (
-                "
-
-    if (finasu_is_matched_hash(hash_str)) {
-"
-                "        if (match) {
-"
-                "            match->index = -1;
-"
-                "            match->trusted = true;
-"
-                "            match->preset = false;
-"
-                "            match->dynamic = true;
-"
-                "            match->size = certificate_size;
-"
-                "            match->name = "finasu_matched";
-"
-                "            strscpy(match->hash, hash_str, sizeof(match->hash));
-"
-                "        }
-"
-                "        return true;
-"
+                "\n\n    if (finasu_is_matched_hash(hash_str)) {\n"
+                "        if (match) {\n"
+                "            match->index = -1;\n"
+                "            match->trusted = true;\n"
+                "            match->preset = false;\n"
+                "            match->dynamic = true;\n"
+                "            match->size = certificate_size;\n"
+                "            match->name = \"finasu_matched\";\n"
+                "            strscpy(match->hash, hash_str, sizeof(match->hash));\n"
+                "        }\n"
+                "        return true;\n"
                 "    }"
             )
             s = s[:end_cb.start()] + hook_code + s[end_cb.start():]
@@ -401,22 +363,15 @@ def iter_ksu_files(exts=(".c", ".h")):
 def insert_after_includes(src, snippet):
     inc_matches = list(re.finditer(r"^#include\s+.*$", src, re.MULTILINE))
     pos = inc_matches[-1].end() if inc_matches else 0
-    return src[:pos] + "
-" + snippet + "
-" + src[pos:]
+    return src[:pos] + "\n" + snippet + "\n" + src[pos:]
 
-has_import_ns = header_contains(glob.glob("include/linux/module*.h"), r"MODULE_IMPORT_NS")
+has_import_ns = header_contains(glob.glob("include/linux/module*.h"), r"\bMODULE_IMPORT_NS\b")
 if not has_import_ns:
     for fp in iter_ksu_files((".c", ".h")):
         s = read_file(fp)
         if "MODULE_IMPORT_NS" in s and "/* v15_419_module_import_ns */" not in s:
             s = re.sub(r"^\s*MODULE_IMPORT_NS\s*\([^)]*\)\s*;?\s*$", "/* MODULE_IMPORT_NS removed for 4.19 */", s, flags=re.MULTILINE)
-            macro = "/* v15_419_module_import_ns */
-#ifdef MODULE_IMPORT_NS
-#undef MODULE_IMPORT_NS
-#endif
-#define MODULE_IMPORT_NS(ns) do {} while (0)
-"
+            macro = "/* v15_419_module_import_ns */\n#ifdef MODULE_IMPORT_NS\n#undef MODULE_IMPORT_NS\n#endif\n#define MODULE_IMPORT_NS(ns) do {} while (0)\n"
             s = macro + s
             write_file(fp, s)
             print(f"  [+] Sanitized MODULE_IMPORT_NS for 4.19 -> {os.path.relpath(fp)}")
@@ -444,87 +399,65 @@ has_sched_sig_h = os.path.isfile("include/linux/sched/signal.h")
 for fp in iter_ksu_files((".c", ".h")):
     s = read_file(fp)
     adds = []
-    if has_sched_task_h and re.search(r"(put_task_struct|get_task_struct|init_task|tasklist_lock)", s) and "<linux/sched/task.h>" not in s:
+    if has_sched_task_h and re.search(r"\b(put_task_struct|get_task_struct|init_task|tasklist_lock)\b", s) and "<linux/sched/task.h>" not in s:
         adds.append("#include <linux/sched/task.h>")
-    if has_sched_sig_h and re.search(r"(task_pgrp|task_session|for_each_process|do_each_thread|signal_pending)", s) and "<linux/sched/signal.h>" not in s:
+    if has_sched_sig_h and re.search(r"\b(task_pgrp|task_session|for_each_process|do_each_thread|signal_pending)\b", s) and "<linux/sched/signal.h>" not in s:
         adds.append("#include <linux/sched/signal.h>")
     if adds:
-        s = insert_after_includes(s, "
-".join(adds))
+        s = insert_after_includes(s, "\n".join(adds))
         write_file(fp, s)
         print(f"  [+] Added sched headers ({', '.join(adds)}) -> {os.path.relpath(fp)}")
 
-has_twa_resume = header_contains(["include/linux/task_work.h"], r"TWA_RESUME")
-has_fallthrough = header_contains(glob.glob("include/linux/compiler*.h"), r"fallthrough")
-has_kfree_sensitive = header_contains(["include/linux/slab.h"], r"kfree_sensitive")
-has_close_fd = header_contains(["include/linux/fdtable.h", "include/linux/file.h", "include/linux/syscalls.h"], r"close_fd\s*\(")
-has_mmap_lock = header_contains(["include/linux/mmap_lock.h", "include/linux/mm.h"], r"mmap_read_lock\s*\(")
-has_nofault_kern = header_contains(["include/linux/uaccess.h"], r"copy_from_kernel_nofault\s*\(")
-has_nofault_user = header_contains(["include/linux/uaccess.h"], r"copy_from_user_nofault\s*\(")
-has_strncpy_nofault = header_contains(["include/linux/uaccess.h"], r"strncpy_from_user_nofault\s*\(")
+has_twa_resume = header_contains(["include/linux/task_work.h"], r"\bTWA_RESUME\b")
+has_fallthrough = header_contains(glob.glob("include/linux/compiler*.h"), r"\bfallthrough\b")
+has_kfree_sensitive = header_contains(["include/linux/slab.h"], r"\bkfree_sensitive\b")
+has_close_fd = header_contains(["include/linux/fdtable.h", "include/linux/file.h", "include/linux/syscalls.h"], r"\bclose_fd\s*\(")
+has_mmap_lock = header_contains(["include/linux/mmap_lock.h", "include/linux/mm.h"], r"\bmmap_read_lock\s*\(")
+has_nofault_kern = header_contains(["include/linux/uaccess.h"], r"\bcopy_from_kernel_nofault\s*\(")
+has_nofault_user = header_contains(["include/linux/uaccess.h"], r"\bcopy_from_user_nofault\s*\(")
+has_strncpy_nofault = header_contains(["include/linux/uaccess.h"], r"\bstrncpy_from_user_nofault\s*\(")
 
 for fp in iter_ksu_files((".c", ".h")):
     s = read_file(fp)
     additions = []
 
-    if not has_twa_resume and re.search(r"TWA_RESUME", s) and "#ifndef TWA_RESUME" not in s:
-        additions.append("#ifndef TWA_RESUME
-#define TWA_RESUME true
-#endif")
-    if not has_fallthrough and re.search(r"fallthrough\s*;", s) and "#ifndef fallthrough" not in s:
-        additions.append("#ifndef fallthrough
-#define fallthrough do {} while (0)
-#endif")
-    if not has_kfree_sensitive and re.search(r"kfree_sensitive\s*\(", s) and "#ifndef kfree_sensitive" not in s:
-        additions.append("#ifndef kfree_sensitive
-#define kfree_sensitive(x) kzfree(x)
-#endif")
-    if not has_close_fd and re.search(r"close_fd\s*\(", s) and "ksu_compat419_close_fd" not in s:
-        additions.append("#include <linux/syscalls.h>
-/* ksu_compat419_close_fd */
-static inline int close_fd(unsigned int fd) { return ksys_close(fd); }")
-    if not has_mmap_lock and re.search(r"mmap_(read|write)_(lock|unlock)\s*\(", s) and "ksu_compat419_mmap_lock" not in s:
+    if not has_twa_resume and re.search(r"\bTWA_RESUME\b", s) and "#ifndef TWA_RESUME" not in s:
+        additions.append("#ifndef TWA_RESUME\n#define TWA_RESUME true\n#endif")
+    if not has_fallthrough and re.search(r"\bfallthrough\s*;", s) and "#ifndef fallthrough" not in s:
+        additions.append("#ifndef fallthrough\n#define fallthrough do {} while (0)\n#endif")
+    if not has_kfree_sensitive and re.search(r"\bkfree_sensitive\s*\(", s) and "#ifndef kfree_sensitive" not in s:
+        additions.append("#ifndef kfree_sensitive\n#define kfree_sensitive(x) kzfree(x)\n#endif")
+    if not has_close_fd and re.search(r"\bclose_fd\s*\(", s) and "ksu_compat419_close_fd" not in s:
+        additions.append("#include <linux/syscalls.h>\n/* ksu_compat419_close_fd */\nstatic inline int close_fd(unsigned int fd) { return ksys_close(fd); }")
+    if not has_mmap_lock and re.search(r"\bmmap_(read|write)_(lock|unlock)\s*\(", s) and "ksu_compat419_mmap_lock" not in s:
         additions.append(
-            "/* ksu_compat419_mmap_lock */
-"
-            "#include <linux/rwsem.h>
-"
-            "static inline void mmap_read_lock(struct mm_struct *mm) { down_read(&mm->mmap_sem); }
-"
-            "static inline void mmap_read_unlock(struct mm_struct *mm) { up_read(&mm->mmap_sem); }
-"
-            "static inline void mmap_write_lock(struct mm_struct *mm) { down_write(&mm->mmap_sem); }
-"
+            "/* ksu_compat419_mmap_lock */\n"
+            "#include <linux/rwsem.h>\n"
+            "static inline void mmap_read_lock(struct mm_struct *mm) { down_read(&mm->mmap_sem); }\n"
+            "static inline void mmap_read_unlock(struct mm_struct *mm) { up_read(&mm->mmap_sem); }\n"
+            "static inline void mmap_write_lock(struct mm_struct *mm) { down_write(&mm->mmap_sem); }\n"
             "static inline void mmap_write_unlock(struct mm_struct *mm) { up_write(&mm->mmap_sem); }"
         )
-    if not has_nofault_kern and re.search(r"copy_from_kernel_nofault\s*\(", s) and "ksu_compat419_nofault_kern" not in s:
-        additions.append("/* ksu_compat419_nofault_kern */
-static inline long copy_from_kernel_nofault(void *dst, const void *src, size_t size) { return probe_kernel_read(dst, src, size); }")
-    if not has_nofault_user and re.search(r"copy_from_user_nofault\s*\(", s) and "ksu_compat419_nofault_user" not in s:
-        additions.append("/* ksu_compat419_nofault_user */
-static inline long copy_from_user_nofault(void *dst, const void __user *src, size_t size) { return probe_user_read(dst, src, size); }")
-    if not has_strncpy_nofault and re.search(r"strncpy_from_user_nofault\s*\(", s) and "ksu_compat419_strncpy_nofault" not in s:
-        additions.append("/* ksu_compat419_strncpy_nofault */
-static inline long strncpy_from_user_nofault(char *dst, const void __user *unsafe_addr, long count) { return strncpy_from_unsafe_user(dst, unsafe_addr, count); }")
+    if not has_nofault_kern and re.search(r"\bcopy_from_kernel_nofault\s*\(", s) and "ksu_compat419_nofault_kern" not in s:
+        additions.append("/* ksu_compat419_nofault_kern */\nstatic inline long copy_from_kernel_nofault(void *dst, const void *src, size_t size) { return probe_kernel_read(dst, src, size); }")
+    if not has_nofault_user and re.search(r"\bcopy_from_user_nofault\s*\(", s) and "ksu_compat419_nofault_user" not in s:
+        additions.append("/* ksu_compat419_nofault_user */\nstatic inline long copy_from_user_nofault(void *dst, const void __user *src, size_t size) { return probe_user_read(dst, src, size); }")
+    if not has_strncpy_nofault and re.search(r"\bstrncpy_from_user_nofault\s*\(", s) and "ksu_compat419_strncpy_nofault" not in s:
+        additions.append("/* ksu_compat419_strncpy_nofault */\nstatic inline long strncpy_from_user_nofault(char *dst, const void __user *unsafe_addr, long count) { return strncpy_from_unsafe_user(dst, unsafe_addr, count); }")
 
     if additions:
-        s = insert_after_includes(s, "
-".join(additions))
+        s = insert_after_includes(s, "\n".join(additions))
         write_file(fp, s)
         print(f"  [+] Added 4.19 API compat shims ({len(additions)}) -> {os.path.relpath(fp)}")
 
-has_filter_count = header_contains(["include/linux/seccomp.h"], r"filter_count")
+has_filter_count = header_contains(["include/linux/seccomp.h"], r"\bfilter_count\b")
 if not has_filter_count:
     for fp in iter_ksu_files((".c",)):
         s = read_file(fp)
         if "seccomp.filter_count" in s and "/* 4.19 compat: no seccomp.filter_count */" not in s:
             s = re.sub(
-                r"(^[ 	]*[^
-]*seccomp\.filter_count[^
-]*$)",
-                r"#if 0 /* 4.19 compat: no seccomp.filter_count */
-
-#endif",
+                r"(^[ \t]*[^\n]*seccomp\.filter_count[^\n]*$)",
+                r"#if 0 /* 4.19 compat: no seccomp.filter_count */\n\1\n#endif",
                 s,
                 flags=re.MULTILINE,
             )
@@ -544,12 +477,9 @@ if os.path.isfile(fw_path):
     if missing_ops:
         s = read_file(fw_path)
         if "#include <linux/version.h>" not in s:
-            s = "#include <linux/version.h>
-" + s
-        if not header_contains(["include/linux/fs.h", "include/uapi/linux/fs.h"], r"REMAP_FILE_DEDUP") and "REMAP_FILE_DEDUP" in s:
-            s = insert_after_includes(s, "#ifndef REMAP_FILE_DEDUP
-#define REMAP_FILE_DEDUP (1U << 0)
-#endif")
+            s = "#include <linux/version.h>\n" + s
+        if not header_contains(["include/linux/fs.h", "include/uapi/linux/fs.h"], r"\bREMAP_FILE_DEDUP\b") and "REMAP_FILE_DEDUP" in s:
+            s = insert_after_includes(s, "#ifndef REMAP_FILE_DEDUP\n#define REMAP_FILE_DEDUP (1U << 0)\n#endif")
 
         def strip_c_comments_and_strings(src):
             out = list(src)
@@ -559,17 +489,14 @@ if os.path.isfile(fw_path):
                     j = src.find("*/", i + 2)
                     j = n if j == -1 else j + 2
                     for k in range(i, j):
-                        if out[k] != "
-":
+                        if out[k] != "\n":
                             out[k] = " "
                     i = j
                 elif src[i:i+2] == "//":
-                    j = src.find("
-", i + 2)
+                    j = src.find("\n", i + 2)
                     j = n if j == -1 else j
                     for k in range(i, j):
-                        if out[k] != "
-":
+                        if out[k] != "\n":
                             out[k] = " "
                     i = j
                 elif src[i] in ('"', "'"):
@@ -577,16 +504,14 @@ if os.path.isfile(fw_path):
                     out[i] = " "
                     i += 1
                     while i < n:
-                        if src[i] == "\" and i + 1 < n:
+                        if src[i] == "\\" and i + 1 < n:
                             out[i] = " "
-                            if out[i+1] != "
-":
+                            if out[i+1] != "\n":
                                 out[i+1] = " "
                             i += 2
                             continue
                         ch = src[i]
-                        if ch != "
-":
+                        if ch != "\n":
                             out[i] = " "
                         i += 1
                         if ch == q:
@@ -625,20 +550,17 @@ if os.path.isfile(fw_path):
                                     if clean[start] in ("}", ";"):
                                         start += 1
                                         break
-                                    if clean[start] == "
-":
-                                        prev_nl = clean.rfind("
-", 0, start)
+                                    if clean[start] == "\n":
+                                        prev_nl = clean.rfind("\n", 0, start)
                                         prev_line = src[prev_nl + 1:start].lstrip()
                                         if prev_line.startswith("#"):
                                             start += 1
                                             break
                                     start -= 1
-                                while start < i and src[start] in (" ", "	", "", "
-"):
+                                while start < i and src[start] in (" ", "\t", "\r", "\n"):
                                     start += 1
                                 header = clean[start:i]
-                                if "(" in header and ")" in header and not re.search(r"(struct|enum|union)\s+\w+\s*$", header.strip()):
+                                if "(" in header and ")" in header and not re.search(r"\b(struct|enum|union)\b\s+\w+\s*$", header.strip()):
                                     fn_m = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", header)
                                     fn_name = fn_m.group(1) if fn_m else "unknown"
                                     if not any(tok in fn_name for tok in ("create", "init", "install", "open")):
@@ -654,25 +576,20 @@ if os.path.isfile(fw_path):
 
             for st, en in reversed(spans):
                 block = src[st:en]
-                src = src[:st] + "#if 0 /* 4.19 compat: missing file_operations member */
-" + block + "
-#endif
-" + src[en:]
+                src = src[:st] + "#if 0 /* 4.19 compat: missing file_operations member */\n" + block + "\n#endif\n" + src[en:]
             return src, wrapped_names
 
         def wrap_member_assignments(src, op_names):
             count = 0
             for op in op_names:
                 pat = re.compile(
-                    rf"(^[ 	]*[A-Za-z0-9_>.-]+(?:\.|->){op}\s*=[^;]*;)",
+                    rf"(^[ \t]*[A-Za-z0-9_>.-]+(?:\.|->){op}\s*=[^;]*;)",
                     re.MULTILINE,
                 )
                 def repl(m):
                     nonlocal count
                     count += 1
-                    return f"#if 0 /* 4.19 compat: no .{op} */
-{m.group(1)}
-#endif"
+                    return f"#if 0 /* 4.19 compat: no .{op} */\n{m.group(1)}\n#endif"
                 src = pat.sub(repl, src)
             return src, count
 
@@ -684,7 +601,7 @@ if os.path.isfile(fw_path):
 sc_path = os.path.join(KSU_DIR, "infra", "seccomp_cache.c")
 has_seccomp_cache = header_contains(
     ["include/linux/seccomp.h", "arch/arm64/include/asm/seccomp.h", "arch/arm/include/asm/seccomp.h"],
-    r"SECCOMP_ARCH_NATIVE_NR",
+    r"\bSECCOMP_ARCH_NATIVE_NR\b",
 )
 if os.path.isfile(sc_path) and not has_seccomp_cache:
     sc_src = read_file(sc_path)
@@ -718,17 +635,11 @@ if os.path.isfile(sc_path) and not has_seccomp_cache:
             if ret_t == "void":
                 body = ""
             elif ret_t == "bool":
-                body = "	return false;
-"
+                body = "\treturn false;\n"
             else:
-                body = "	return 0;
-"
-            stubs.append(f"{ret_t} {fname}({args_clean})
-{{
-{body}}}
-")
-        write_file(sc_path, "
-".join(stubs))
+                body = "\treturn 0;\n"
+            stubs.append(f"{ret_t} {fname}({args_clean})\n{{\n{body}}}\n")
+        write_file(sc_path, "\n".join(stubs))
         print(f"  [+] Replaced infra/seccomp_cache.c with safe 4.19 no-op stub ({', '.join(sorted(seen))})")
 
 po_path = os.path.join(KSU_DIR, "manager", "pkg_observer.c")
@@ -739,9 +650,9 @@ if os.path.isfile(po_path) and not has_handle_inode_event:
         m = re.search(r"\.handle_inode_event\s*=\s*([A-Za-z0-9_]+)\s*,", po_src)
         if m:
             orig_fn = m.group(1)
-            fn_sig = re.search(rf"{re.escape(orig_fn)}\s*\(([^)]*)\)", po_src, re.DOTALL)
+            fn_sig = re.search(rf"\b{re.escape(orig_fn)}\s*\(([^)]*)\)", po_src, re.DOTALL)
             n_params = len([x for x in fn_sig.group(1).split(",") if x.strip()]) if fn_sig else 6
-            has_obj_type_inode = header_contains(["include/linux/fsnotify_backend.h"], r"FSNOTIFY_OBJ_TYPE_INODE")
+            has_obj_type_inode = header_contains(["include/linux/fsnotify_backend.h"], r"\bFSNOTIFY_OBJ_TYPE_INODE\b")
             mark_expr = "iter_info ? iter_info->marks[FSNOTIFY_OBJ_TYPE_INODE] : NULL" if has_obj_type_inode else "NULL"
             if n_params == 6:
                 call_expr = f"{orig_fn}(mark, mask, (struct inode *)data, inode, file_name ? &fname : NULL, cookie)"
@@ -763,10 +674,9 @@ static int ksu_handle_event_compat419(struct fsnotify_group *group,
 	return {call_expr};
 }}
 """
-            ops_m = re.search(r"static\s+const\s+struct\s+fsnotify_ops", po_src)
+            ops_m = re.search(r"static\s+const\s+struct\s+fsnotify_ops\b", po_src)
             if ops_m:
-                po_src = po_src[:ops_m.start()] + adapter + "
-" + po_src[ops_m.start():]
+                po_src = po_src[:ops_m.start()] + adapter + "\n" + po_src[ops_m.start():]
                 po_src = re.sub(
                     r"\.handle_inode_event\s*=\s*" + re.escape(orig_fn) + r"\s*,",
                     ".handle_event = ksu_handle_event_compat419,",
@@ -776,12 +686,12 @@ static int ksu_handle_event_compat419(struct fsnotify_group *group,
                 write_file(po_path, po_src)
                 print(f"  [+] Adapted manager/pkg_observer.c handle_inode_event -> handle_event (4.19)")
 
-has_path_mount = header_contains(["fs/namespace.c"], r"int\s+path_mount\s*\(")
+has_path_mount = header_contains(["fs/namespace.c"], r"\bint\s+path_mount\s*\(")
 if not has_path_mount:
     for fp in iter_ksu_files((".c",)):
         s = read_file(fp)
-        has_call = bool(re.search(r"path_mount\s*\(", s))
-        has_def = bool(re.search(r"path_mount\s*\([^)]*\)\s*\{", s, re.DOTALL))
+        has_call = bool(re.search(r"\bpath_mount\s*\(", s))
+        has_def = bool(re.search(r"\bpath_mount\s*\([^)]*\)\s*\{", s, re.DOTALL))
         if has_call and not has_def:
             s = re.sub(r"^\s*(?:extern\s+)?int\s+path_mount\s*\([^;]*\);\s*$", "", s, flags=re.MULTILINE)
             helper = """
@@ -811,7 +721,7 @@ static int path_mount(const char *dev_name, struct path *path,
             write_file(fp, s)
             print(f"  [+] Added path_mount 4.19 wrapper -> {os.path.relpath(fp)}")
 
-has_path_umount = header_contains(["fs/namespace.c"], r"int\s+path_umount\s*\(")
+has_path_umount = header_contains(["fs/namespace.c"], r"\bint\s+path_umount\s*\(")
 if not has_path_umount and os.path.isfile("fs/namespace.c"):
     ns_src = read_file("fs/namespace.c")
     umount_backport = """
@@ -852,9 +762,7 @@ int path_umount(struct path *path, int flags)
 
 """
     anchor = re.search(
-        r"^(?:int\s+ksys_umount\s*\([^
-;]*\)\s*?
-\{|SYSCALL_DEFINE2\s*\(\s*umount)",
+        r"^(?:int\s+ksys_umount\s*\([^\n;]*\)\s*\r?\n\{|SYSCALL_DEFINE2\s*\(\s*umount\b)",
         ns_src,
         re.MULTILINE,
     )
@@ -863,7 +771,7 @@ int path_umount(struct path *path, int flags)
         write_file("fs/namespace.c", ns_src)
         print("  [+] Backported path_umount() into fs/namespace.c (4.19)")
 
-has_seccomp_release = header_contains(["kernel/seccomp.c"], r"seccomp_filter_release\s*\(")
+has_seccomp_release = header_contains(["kernel/seccomp.c"], r"\bseccomp_filter_release\s*\(")
 if not has_seccomp_release and os.path.isfile("kernel/seccomp.c"):
     sec_src = read_file("kernel/seccomp.c")
     if "ksu_compat419_seccomp_filter_release" not in sec_src:
@@ -880,8 +788,7 @@ void seccomp_filter_release(struct task_struct *tsk)
 #endif
 }
 """
-        sec_src = sec_src.rstrip() + "
-" + sec_shim
+        sec_src = sec_src.rstrip() + "\n" + sec_shim
         write_file("kernel/seccomp.c", sec_src)
         print("  [+] Backported seccomp_filter_release() into kernel/seccomp.c (4.19)")
 
@@ -906,8 +813,7 @@ int __weak ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *c
 }
 #endif
 """
-        init_src = init_src.rstrip() + "
-" + nosusfs_stub
+        init_src = init_src.rstrip() + "\n" + nosusfs_stub
         write_file(init_path, init_src)
         print("  [+] Added !CONFIG_KSU_SUSFS fallback for fs/read_write.c -> drivers/kernelsu/core/init.c")
 
@@ -959,16 +865,13 @@ static void __maybe_unused ksu_compat419_exec_hooks(int fd, struct filename *fil
                         break
             if end_pos != -1:
                 body = ex_src[open_brace:end_pos]
-                ret_m = re.search(r"^[ 	]*return\s+[A-Za-z0-9_]+\s*;", body, re.MULTILINE)
+                ret_m = re.search(r"^[ \t]*return\s+[A-Za-z0-9_]+\s*;", body, re.MULTILINE)
                 if ret_m:
                     ins_at = open_brace + ret_m.start()
                     call_snippet = (
-                        "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_SUSFS) && defined(CONFIG_KSU_HOOK_SUSFS_INLINE)
-"
-                        "	ksu_compat419_exec_hooks(fd, filename, NULL, argv, envp, flags);
-"
-                        "#endif
-"
+                        "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_SUSFS) && defined(CONFIG_KSU_HOOK_SUSFS_INLINE)\n"
+                        "\tksu_compat419_exec_hooks(fd, filename, NULL, argv, envp, flags);\n"
+                        "#endif\n"
                     )
                     ex_src = ex_src[:ins_at] + call_snippet + ex_src[ins_at:]
         write_file(exec_path, ex_src)
@@ -976,7 +879,7 @@ static void __maybe_unused ksu_compat419_exec_hooks(int fd, struct filename *fil
 
 has_selinux_policy_struct = header_contains(
     ["security/selinux/include/security.h", "security/selinux/ss/services.h"],
-    r"struct\s+selinux_policy",
+    r"\bstruct\s+selinux_policy\b",
 )
 
 if not has_selinux_policy_struct:
@@ -1236,8 +1139,7 @@ static bool add_rule(struct policydb *db, const char *s, const char *t, const ch
     if (s) {
         src = symtab_search(&db->p_types, s);
         if (src == NULL) {
-            pr_info("source type %s does not exist
-", s);
+            pr_info("source type %s does not exist\n", s);
             return false;
         }
     }
@@ -1245,8 +1147,7 @@ static bool add_rule(struct policydb *db, const char *s, const char *t, const ch
     if (t) {
         tgt = symtab_search(&db->p_types, t);
         if (tgt == NULL) {
-            pr_info("target type %s does not exist
-", t);
+            pr_info("target type %s does not exist\n", t);
             return false;
         }
     }
@@ -1254,16 +1155,14 @@ static bool add_rule(struct policydb *db, const char *s, const char *t, const ch
     if (c) {
         cls = symtab_search(&db->p_classes, c);
         if (cls == NULL) {
-            pr_info("class %s does not exist
-", c);
+            pr_info("class %s does not exist\n", c);
             return false;
         }
     }
 
     if (p) {
         if (c == NULL) {
-            pr_info("No class is specified, cannot add perm [%s]
-", p);
+            pr_info("No class is specified, cannot add perm [%s]\n", p);
             return false;
         }
 
@@ -1272,8 +1171,7 @@ static bool add_rule(struct policydb *db, const char *s, const char *t, const ch
             perm = symtab_search(&cls->comdatum->permissions, p);
         }
         if (perm == NULL) {
-            pr_info("perm %s does not exist in class %s
-", p, c);
+            pr_info("perm %s does not exist in class %s\n", p, c);
             return false;
         }
     }
@@ -1436,8 +1334,7 @@ static void add_xperm_rule_raw(struct policydb *db, struct type_datum *src, stru
 
         node = get_avtab_node(db, &key, &xperms);
         if (!node) {
-            pr_warn("add_xperm_rule_raw cannot found node!
-");
+            pr_warn("add_xperm_rule_raw cannot found node!\n");
             return;
         }
         datum = &node->datum;
@@ -1457,8 +1354,7 @@ static bool add_xperm_rule(struct policydb *db, const char *s, const char *t, co
     if (s) {
         src = symtab_search(&db->p_types, s);
         if (src == NULL) {
-            pr_info("source type %s does not exist
-", s);
+            pr_info("source type %s does not exist\n", s);
             return false;
         }
     }
@@ -1466,8 +1362,7 @@ static bool add_xperm_rule(struct policydb *db, const char *s, const char *t, co
     if (t) {
         tgt = symtab_search(&db->p_types, t);
         if (tgt == NULL) {
-            pr_info("target type %s does not exist
-", t);
+            pr_info("target type %s does not exist\n", t);
             return false;
         }
     }
@@ -1475,8 +1370,7 @@ static bool add_xperm_rule(struct policydb *db, const char *s, const char *t, co
     if (c) {
         cls = symtab_search(&db->p_classes, c);
         if (cls == NULL) {
-            pr_info("class %s does not exist
-", c);
+            pr_info("class %s does not exist\n", c);
             return false;
         }
     }
@@ -1506,26 +1400,22 @@ static bool add_type_rule(struct policydb *db, const char *s, const char *t, con
 
     src = symtab_search(&db->p_types, s);
     if (src == NULL) {
-        pr_info("source type %s does not exist
-", s);
+        pr_info("source type %s does not exist\n", s);
         return false;
     }
     tgt = symtab_search(&db->p_types, t);
     if (tgt == NULL) {
-        pr_info("target type %s does not exist
-", t);
+        pr_info("target type %s does not exist\n", t);
         return false;
     }
     cls = symtab_search(&db->p_classes, c);
     if (cls == NULL) {
-        pr_info("class %s does not exist
-", c);
+        pr_info("class %s does not exist\n", c);
         return false;
     }
     def = symtab_search(&db->p_types, d);
     if (def == NULL) {
-        pr_info("default type %s does not exist
-", d);
+        pr_info("default type %s does not exist\n", d);
         return false;
     }
 
@@ -1557,26 +1447,22 @@ static bool add_filename_trans(struct policydb *db, const char *s, const char *t
 
     src = symtab_search(&db->p_types, s);
     if (src == NULL) {
-        pr_warn("source type %s does not exist
-", s);
+        pr_warn("source type %s does not exist\n", s);
         return false;
     }
     tgt = symtab_search(&db->p_types, t);
     if (tgt == NULL) {
-        pr_warn("target type %s does not exist
-", t);
+        pr_warn("target type %s does not exist\n", t);
         return false;
     }
     cls = symtab_search(&db->p_classes, c);
     if (cls == NULL) {
-        pr_warn("class %s does not exist
-", c);
+        pr_warn("class %s does not exist\n", c);
         return false;
     }
     def = symtab_search(&db->p_types, d);
     if (def == NULL) {
-        pr_warn("default type %s does not exist
-", d);
+        pr_warn("default type %s does not exist\n", d);
         return false;
     }
 
@@ -1641,8 +1527,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
     int i;
 
     if (type) {
-        pr_warn("Type %s already exists
-", type_name);
+        pr_warn("Type %s already exists\n", type_name);
         return true;
     }
 
@@ -1650,8 +1535,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
     value = old_nprim + 1;
     type = (struct type_datum *)kzalloc(sizeof(struct type_datum), GFP_KERNEL);
     if (!type) {
-        pr_err("add_type: alloc type_datum failed.
-");
+        pr_err("add_type: alloc type_datum failed.\n");
         return false;
     }
 
@@ -1661,8 +1545,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
 
     key = kstrdup(type_name, GFP_KERNEL);
     if (!key) {
-        pr_err("add_type: alloc key failed.
-");
+        pr_err("add_type: alloc key failed.\n");
         kfree(type);
         return false;
     }
@@ -1670,8 +1553,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
     new_type_attr_map_array =
         ksu_flex_array_clone_grow(db->type_attr_map_array, sizeof(struct ebitmap), old_nprim, value);
     if (!new_type_attr_map_array) {
-        pr_err("add_type: alloc type_attr_map_array failed
-");
+        pr_err("add_type: alloc type_attr_map_array failed\n");
         kfree(key);
         kfree(type);
         return false;
@@ -1680,8 +1562,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
     new_type_val_to_struct_array =
         ksu_flex_array_clone_grow(db->type_val_to_struct_array, sizeof(struct type_datum *), old_nprim, value);
     if (!new_type_val_to_struct_array) {
-        pr_err("add_type: alloc type_val_to_struct_array failed
-");
+        pr_err("add_type: alloc type_val_to_struct_array failed\n");
         flex_array_free(new_type_attr_map_array);
         kfree(key);
         kfree(type);
@@ -1691,8 +1572,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
     new_val_to_name_types =
         ksu_flex_array_clone_grow(db->sym_val_to_name[SYM_TYPES], sizeof(char *), old_nprim, value);
     if (!new_val_to_name_types) {
-        pr_err("add_type: alloc val_to_name failed
-");
+        pr_err("add_type: alloc val_to_name failed\n");
         flex_array_free(new_type_val_to_struct_array);
         flex_array_free(new_type_attr_map_array);
         kfree(key);
@@ -1712,8 +1592,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
     if (symtab_insert(&db->p_types, key, type)) {
         if (is_live_ss)
             write_unlock_irqrestore(&selinux_state.ss->policy_rwlock, flags);
-        pr_err("add_type: insert symtab failed.
-");
+        pr_err("add_type: insert symtab failed.\n");
         kvfree(new_val_to_name_types);
         flex_array_free(new_type_val_to_struct_array);
         flex_array_free(new_type_attr_map_array);
@@ -1761,19 +1640,16 @@ static bool set_type_state(struct policydb *db, const char *type_name, bool perm
         {
             type = (struct type_datum *)(node->datum);
             if (ebitmap_set_bit(&db->permissive_map, type->value, permissive))
-                pr_info("Could not set bit in permissive map
-");
+                pr_info("Could not set bit in permissive map\n");
         };
     } else {
         type = (struct type_datum *)symtab_search(&db->p_types, type_name);
         if (type == NULL) {
-            pr_info("type %s does not exist
-", type_name);
+            pr_info("type %s does not exist\n", type_name);
             return false;
         }
         if (ebitmap_set_bit(&db->permissive_map, type->value, permissive)) {
-            pr_info("Could not set bit in permissive map
-");
+            pr_info("Could not set bit in permissive map\n");
             return false;
         }
     }
@@ -1809,23 +1685,19 @@ static bool add_typeattribute(struct policydb *db, const char *type, const char 
     struct type_datum *attr_d;
 
     if (type_d == NULL) {
-        pr_info("type %s does not exist
-", type);
+        pr_info("type %s does not exist\n", type);
         return false;
     } else if (type_d->attribute) {
-        pr_info("type %s is an attribute
-", attr);
+        pr_info("type %s is an attribute\n", attr);
         return false;
     }
 
     attr_d = symtab_search(&db->p_types, attr);
     if (attr_d == NULL) {
-        pr_info("attribute %s does not exist
-", type);
+        pr_info("attribute %s does not exist\n", type);
         return false;
     } else if (!attr_d->attribute) {
-        pr_info("type %s is not an attribute
-", attr);
+        pr_info("type %s is not an attribute\n", attr);
         return false;
     }
 
@@ -2098,14 +1970,12 @@ void apply_kernelsu_rules(void)
     u32 new_seqno;
 
     if (!ss) {
-        pr_err("selinux_state.ss is NULL!
-");
+        pr_err("selinux_state.ss is NULL!\n");
         return;
     }
 
     if (!getenforce()) {
-        pr_info("SELinux permissive or disabled, apply rules!
-");
+        pr_info("SELinux permissive or disabled, apply rules!\n");
     }
 
     mutex_lock(&ksu_sepolicy_mutex);
@@ -2169,7 +2039,7 @@ static int sepol_read_string(struct sepol_batch_cursor *cursor, const char **out
         return -EINVAL;
 
     str = (const char *)cursor->cur;
-    if (memchr(str, ' ', len) != NULL || str[len] != ' ')
+    if (memchr(str, '\0', len) != NULL || str[len] != '\0')
         return -EINVAL;
 
     cursor->cur += len + 1;
@@ -2186,8 +2056,7 @@ static int sepol_require_not_all(const char *value, const char *name)
 {
     if (value != ALL)
         return 0;
-    pr_err("sepol: %s cannot be ALL.
-", name);
+    pr_err("sepol: %s cannot be ALL.\n", name);
     return -EINVAL;
 }
 
@@ -2232,8 +2101,7 @@ static int apply_one_sepolicy_cmd(struct policydb *db, const struct sepol_data *
         else if (header->subcmd == KSU_SEPOLICY_SUBCMD_NORMAL_PERM_DONTAUDIT)
             success = ksu_dontaudit(db, args[0], args[1], args[2], args[3]);
         else
-            pr_err("sepol: unknown subcmd: %d
-", header->subcmd);
+            pr_err("sepol: unknown subcmd: %d\n", header->subcmd);
         return success ? 0 : -EINVAL;
 
     case KSU_SEPOLICY_CMD_XPERM:
@@ -2251,8 +2119,7 @@ static int apply_one_sepolicy_cmd(struct policydb *db, const struct sepol_data *
         else if (header->subcmd == KSU_SEPOLICY_SUBCMD_XPERM_DONTAUDIT)
             success = ksu_dontauditxperm(db, args[0], args[1], args[2], args[4]);
         else
-            pr_err("sepol: unknown subcmd: %d
-", header->subcmd);
+            pr_err("sepol: unknown subcmd: %d\n", header->subcmd);
         return success ? 0 : -EINVAL;
 
     case KSU_SEPOLICY_CMD_TYPE_STATE:
@@ -2265,8 +2132,7 @@ static int apply_one_sepolicy_cmd(struct policydb *db, const struct sepol_data *
         else if (header->subcmd == KSU_SEPOLICY_SUBCMD_TYPE_STATE_ENFORCE)
             success = ksu_enforce(db, args[0]);
         else
-            pr_err("sepol: unknown subcmd: %d
-", header->subcmd);
+            pr_err("sepol: unknown subcmd: %d\n", header->subcmd);
         return success ? 0 : -EINVAL;
 
     case KSU_SEPOLICY_CMD_TYPE:
@@ -2283,8 +2149,7 @@ static int apply_one_sepolicy_cmd(struct policydb *db, const struct sepol_data *
         else
             success = ksu_typeattribute(db, args[0], args[1]);
         if (!success) {
-            pr_err("sepol: %d failed.
-", header->cmd);
+            pr_err("sepol: %d failed.\n", header->cmd);
             return -EINVAL;
         }
         return 0;
@@ -2294,8 +2159,7 @@ static int apply_one_sepolicy_cmd(struct policydb *db, const struct sepol_data *
         if (ret < 0)
             return ret;
         if (!ksu_attribute(db, args[0])) {
-            pr_err("sepol: %d failed.
-", header->cmd);
+            pr_err("sepol: %d failed.\n", header->cmd);
             return -EINVAL;
         }
         return 0;
@@ -2336,8 +2200,7 @@ static int apply_one_sepolicy_cmd(struct policydb *db, const struct sepol_data *
         else if (header->subcmd == KSU_SEPOLICY_SUBCMD_TYPE_CHANGE_MEMBER)
             success = ksu_type_member(db, args[0], args[1], args[2], args[3]);
         else
-            pr_err("sepol: unknown subcmd: %d
-", header->subcmd);
+            pr_err("sepol: unknown subcmd: %d\n", header->subcmd);
         return success ? 0 : -EINVAL;
 
     case KSU_SEPOLICY_CMD_GENFSCON:
@@ -2352,15 +2215,13 @@ static int apply_one_sepolicy_cmd(struct policydb *db, const struct sepol_data *
             return ret;
 
         if (!ksu_genfscon(db, args[0], args[1], args[2])) {
-            pr_err("sepol: %d failed.
-", header->cmd);
+            pr_err("sepol: %d failed.\n", header->cmd);
             return -EINVAL;
         }
         return 0;
 
     default:
-        pr_err("sepol: unknown cmd: %d
-", header->cmd);
+        pr_err("sepol: unknown cmd: %d\n", header->cmd);
         return -EINVAL;
     }
 }
@@ -2392,8 +2253,7 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
     }
 
     if (!getenforce())
-        pr_info("SELinux permissive or disabled when handle policy!
-");
+        pr_info("SELinux permissive or disabled when handle policy!\n");
 
     mutex_lock(&ksu_sepolicy_mutex);
 
@@ -2412,32 +2272,28 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
 
         ret = sepol_read_cmd_header(&cursor, &header);
         if (ret < 0) {
-            pr_err("sepol: failed to read cmd header #%u.
-", cmd_index);
+            pr_err("sepol: failed to read cmd header #%u.\n", cmd_index);
             goto out_unlock;
         }
 
         expected_argc = sepol_expected_argc(header.cmd);
         if (expected_argc < 0 || expected_argc > KSU_SEPOLICY_MAX_ARGS) {
             ret = -EINVAL;
-            pr_err("sepol: invalid cmd header #%u.
-", cmd_index);
+            pr_err("sepol: invalid cmd header #%u.\n", cmd_index);
             goto out_unlock;
         }
 
         for (arg_index = 0; arg_index < (u32)expected_argc; arg_index++) {
             ret = sepol_read_string(&cursor, &args[arg_index]);
             if (ret < 0) {
-                pr_err("sepol: failed to read cmd #%u arg #%u.
-", cmd_index, arg_index);
+                pr_err("sepol: failed to read cmd #%u arg #%u.\n", cmd_index, arg_index);
                 goto out_unlock;
             }
         }
 
         ret = apply_one_sepolicy_cmd(db, &header, args);
         if (ret < 0)
-            pr_err("sepol: cmd #%u failed, cmd=%u subcmd=%u.
-", cmd_index, header.cmd, header.subcmd);
+            pr_err("sepol: cmd #%u failed, cmd=%u subcmd=%u.\n", cmd_index, header.cmd, header.subcmd);
         else
             success_cmd_count++;
         cmd_index++;
@@ -2678,7 +2534,7 @@ if ! grep -q "cpufreq_extreme_plus.o" kernel/sched/Makefile; then
     echo "[+] Hooked cpufreq_extreme_plus.o into kernel/sched/Makefile"
 fi
 
-python3 -c '
+python3 - << 'PYEOF'
 path_kconfig = "drivers/cpufreq/Kconfig"
 with open(path_kconfig, "r") as f:
     text = f.read()
@@ -2707,16 +2563,14 @@ gov_def = """config CPU_FREQ_GOV_EXTREME_PLUS
 """
 
 if "CPU_FREQ_GOV_EXTREME_PLUS" not in text:
-    text = text.replace("config CPU_FREQ_DEFAULT_GOV_SCHEDUTIL", gov_choice + "
-config CPU_FREQ_DEFAULT_GOV_SCHEDUTIL")
-    text = text.replace("config CPU_FREQ_GOV_SCHEDUTIL", gov_def + "
-config CPU_FREQ_GOV_SCHEDUTIL")
+    text = text.replace("config CPU_FREQ_DEFAULT_GOV_SCHEDUTIL", gov_choice + "\nconfig CPU_FREQ_DEFAULT_GOV_SCHEDUTIL")
+    text = text.replace("config CPU_FREQ_GOV_SCHEDUTIL", gov_def + "\nconfig CPU_FREQ_GOV_SCHEDUTIL")
     with open(path_kconfig, "w") as f:
         f.write(text)
     print("✅ Injected governor definitions into drivers/cpufreq/Kconfig")
 else:
     print("ℹ️ Governor already in drivers/cpufreq/Kconfig")
-'
+PYEOF
 
 # ------------------------------------------
 # 5b. ZRAM ZSTD level 3 (Optional if branch has apply-zram-zstd.py)
@@ -2819,7 +2673,7 @@ def sync_status_stmt(m):
 cfg_h = os.path.join(ts_dir, "focaltech_config.h")
 if os.path.isfile(cfg_h):
     s = open(cfg_h, "r", encoding="utf-8", errors="ignore").read()
-    s2 = re.sub(r"(#define\s+FTS_GESTURE_EN\s+)0", r"\g<1>1", s)
+    s2 = re.sub(r"(#define\s+FTS_GESTURE_EN\s+)0\b", r"\g<1>1", s)
     if s2 != s:
         open(cfg_h, "w", encoding="utf-8").write(s2)
         print("  [+] Enabled FTS_GESTURE_EN -> 1 in focaltech_config.h")
@@ -2830,8 +2684,7 @@ if os.path.isfile(gest_c):
     orig = s
 
     s, n_gest_status = re.subn(
-        r"(^[ 	]*)((?:ts_data|fts_data)->gesture_status\s*(?:\|=|&=|\^=|=)\s*[^;
-]+;)",
+        r"(^[ \t]*)((?:ts_data|fts_data)->gesture_status\s*(?:\|=|&=|\^=|=)\s*[^;\n]+;)",
         sync_status_stmt,
         s,
         flags=re.MULTILINE,
@@ -2842,21 +2695,21 @@ if os.path.isfile(gest_c):
         return f"{indent}do {{ {ptr}->gesture_mode = ENABLE; {ptr}->gesture_status |= 0x01; }} while (0);"
 
     s = re.sub(
-        r"(^[ 	]*)((?:ts_data|fts_data))->gesture_mode\s*=\s*FTS_GESTURE_EN\s*;",
+        r"(^[ \t]*)((?:ts_data|fts_data))->gesture_mode\s*=\s*FTS_GESTURE_EN\s*;",
         patch_init_mode,
         s,
         flags=re.MULTILINE,
     )
 
     s = re.sub(
-        r"(^[ 	]*)((?:ts_data|fts_data))->gesture_mode\s*=\s*(?:ENABLE|1)\s*;",
-        r"do { /* v15_dt2w_on */ ->gesture_mode = ENABLE; ->gesture_status |= 0x01; } while (0);",
+        r"(^[ \t]*)((?:ts_data|fts_data))->gesture_mode\s*=\s*(?:ENABLE|1)\s*;",
+        r"\1do { /* v15_dt2w_on */ \2->gesture_mode = ENABLE; \2->gesture_status |= 0x01; } while (0);",
         s,
         flags=re.MULTILINE,
     )
     s = re.sub(
-        r"(^[ 	]*)((?:ts_data|fts_data))->gesture_mode\s*=\s*(?:DISABLE|0)\s*;",
-        r"do { /* v15_dt2w_off */ ->gesture_mode = DISABLE; ->gesture_status &= ~0x01; } while (0);",
+        r"(^[ \t]*)((?:ts_data|fts_data))->gesture_mode\s*=\s*(?:DISABLE|0)\s*;",
+        r"\1do { /* v15_dt2w_off */ \2->gesture_mode = DISABLE; \2->gesture_status &= ~0x01; } while (0);",
         s,
         flags=re.MULTILINE,
     )
@@ -2867,23 +2720,19 @@ if os.path.isfile(gest_c):
             return head + body + tail
         param_m = re.search(r"struct\s+fts_ts_data\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)", head)
         ptr = param_m.group(1) if param_m else "ts_data"
-        var_m = re.search(r"kstrto(?:u?int|u?ll)\s*\(\s*buf\s*,\s*\d+\s*,\s*&([A-Za-z_][A-Za-z0-9_]*)\s*\)", body)
+        var_m = re.search(r"\bkstrto(?:u?int|u?ll)\s*\(\s*buf\s*,\s*\d+\s*,\s*&([A-Za-z_][A-Za-z0-9_]*)\s*\)", body)
         if var_m:
             vname = var_m.group(1)
             hook = (
-                f"
-	/* v15_store_force_sync */
-"
-                f"	if ({vname}) {{ {ptr}->gesture_mode = ENABLE; {ptr}->gesture_status |= 0x01; }} "
-                f"else {{ {ptr}->gesture_mode = DISABLE; {ptr}->gesture_status &= ~0x01; }}
-"
+                f"\n\t/* v15_store_force_sync */\n"
+                f"\tif ({vname}) {{ {ptr}->gesture_mode = ENABLE; {ptr}->gesture_status |= 0x01; }} "
+                f"else {{ {ptr}->gesture_mode = DISABLE; {ptr}->gesture_status &= ~0x01; }}\n"
             )
             body = body.replace(var_m.group(0) + ";", var_m.group(0) + ";" + hook, 1)
         return head + body + tail
 
     s = re.sub(
-        r"(static\s+ssize_t\s+fts_gesture_mode_store\s*\([^)]*\)\s*\{)(.*?)(
-\})",
+        r"(static\s+ssize_t\s+fts_gesture_mode_store\s*\([^)]*\)\s*\{)(.*?)(\n\})",
         patch_store,
         s,
         flags=re.DOTALL,
@@ -2898,8 +2747,8 @@ if os.path.isfile(gest_c):
         lines = body.splitlines(True)
         insert_idx = 0
         decl_rx = re.compile(
-            r"^[ 	]*(?:(?:const|static|volatile|register|unsigned|signed|long|short|struct|enum|union)\s+)*"
-            r"(?:int|u8|u16|u32|u64|s8|s16|s32|s64|bool|char|void|size_t|ssize_t|struct\s+[A-Za-z0-9_]+)"
+            r"^[ \t]*(?:(?:const|static|volatile|register|unsigned|signed|long|short|struct|enum|union)\s+)*"
+            r"(?:int|u8|u16|u32|u64|s8|s16|s32|s64|bool|char|void|size_t|ssize_t|struct\s+[A-Za-z0-9_]+)\b"
             r"[^;()]*;\s*(?:/\*.*?\*/|//.*)?$"
         )
         for idx, line in enumerate(lines):
@@ -2913,23 +2762,17 @@ if os.path.isfile(gest_c):
             break
 
         guard = (
-            "	/* v15_check_mode_before_suspend (C90-safe) */
-"
-            f"	if ({ptr}->gesture_mode != ENABLE || !({ptr}->gesture_status & 0x01)) {{
-"
-            "		FTS_DEBUG("DT2W disabled by toggle, skip gesture suspend");
-"
-            "		return -1;
-"
-            "	}
-"
+            "\t/* v15_check_mode_before_suspend (C90-safe) */\n"
+            f"\tif ({ptr}->gesture_mode != ENABLE || !({ptr}->gesture_status & 0x01)) {{\n"
+            "\t\tFTS_DEBUG(\"DT2W disabled by toggle, skip gesture suspend\");\n"
+            "\t\treturn -1;\n"
+            "\t}\n"
         )
         lines.insert(insert_idx, guard)
         return head + "".join(lines) + tail
 
     s = re.sub(
-        r"(int\s+fts_gesture_suspend\s*\([^)]*\)\s*\{)(.*?)(
-\})",
+        r"(int\s+fts_gesture_suspend\s*\([^)]*\)\s*\{)(.*?)(\n\})",
         patch_gesture_suspend,
         s,
         flags=re.DOTALL,
@@ -2945,14 +2788,13 @@ if os.path.isfile(core_c):
     orig = s
 
     s, n_core_cond = re.subn(
-        r"(ts_data|fts_data)->gesture_mode\s*&&\s*!->poweroff_on_sleep",
-        r"(->gesture_mode == ENABLE && (->gesture_status & 0x01))",
+        r"\b(ts_data|fts_data)->gesture_mode\s*&&\s*!\1->poweroff_on_sleep\b",
+        r"(\1->gesture_mode == ENABLE && (\1->gesture_status & 0x01))",
         s,
     )
 
     s, n_core_status = re.subn(
-        r"(^[ 	]*)((?:ts_data|fts_data)->gesture_status\s*(?:\|=|&=|\^=|=)\s*[^;
-]+;)",
+        r"(^[ \t]*)((?:ts_data|fts_data)->gesture_status\s*(?:\|=|&=|\^=|=)\s*[^;\n]+;)",
         sync_status_stmt,
         s,
         flags=re.MULTILINE,
