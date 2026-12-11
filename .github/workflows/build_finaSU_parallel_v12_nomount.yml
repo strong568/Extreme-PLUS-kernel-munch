@@ -1,4 +1,4 @@
-name: "🚀 Build BMW Perf Kernel v12 (Multi-Manager + DT2W Fix + NoMount) [Parallel Matrix]"
+name: "🚀 Build BMW Perf Kernel v12 (Multi-Manager + DT2W Fix + NoMount + Raw Images) [Parallel Matrix]"
 
 on:
   workflow_dispatch:
@@ -399,12 +399,64 @@ jobs:
           ./build_kernel_v12_nomount.sh munch "${{ matrix.root_mode }}" "${{ matrix.target_os }}"
           ls -lh BMW_Perf*.zip
 
+      - name: "📦 Package Raw Kernel Images for HyperOS 4 (.img / dtb)"
+        if: success() && matrix.target_os == 'hyperos'
+        run: |
+          IMG_DIR="$GITHUB_WORKSPACE/raw_kernel_images_staging"
+          OUT_ZIP_DIR="$GITHUB_WORKSPACE/raw_images"
+          mkdir -p "$IMG_DIR" "$OUT_ZIP_DIR"
+
+          HYPEROS_BOOT="$GITHUB_WORKSPACE/kernel/out_hyperos/arch/arm64/boot"
+          if [ ! -d "$HYPEROS_BOOT" ]; then
+            HYPEROS_BOOT="$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot"
+          fi
+
+          if [ -d "$HYPEROS_BOOT" ] && [ -f "$HYPEROS_BOOT/Image" ]; then
+            cp -f "$HYPEROS_BOOT/Image" "$IMG_DIR/Image"
+            cp -f "$HYPEROS_BOOT/Image" "$IMG_DIR/kernel.img"
+            [ -f "$HYPEROS_BOOT/dtbo.img" ] && cp -f "$HYPEROS_BOOT/dtbo.img" "$IMG_DIR/dtbo.img"
+            if [ -f "$HYPEROS_BOOT/dtb" ]; then
+              cp -f "$HYPEROS_BOOT/dtb" "$IMG_DIR/dtb"
+              cp -f "$HYPEROS_BOOT/dtb" "$IMG_DIR/dtb.img"
+            elif [ -f "$HYPEROS_BOOT/dtb.img" ]; then
+              cp -f "$HYPEROS_BOOT/dtb.img" "$IMG_DIR/dtb.img"
+              cp -f "$HYPEROS_BOOT/dtb.img" "$IMG_DIR/dtb"
+            fi
+            find "$HYPEROS_BOOT" -maxdepth 1 -name "*.img" -exec cp -f {} "$IMG_DIR/" \; 2>/dev/null || true
+
+            NM_TAG=""
+            if [ "${{ needs.prepare.outputs.enable_nomount }}" = "1" ] || [ "${{ needs.prepare.outputs.enable_nomount }}" = "true" ]; then
+              NM_TAG="_NoMount"
+            fi
+
+            case "${{ matrix.root_mode }}" in
+              ksu_susfs)
+                RAW_ZIP_NAME="BMW_Perf_HyperOS4_Raw_Images_FinaSU_SuSFS_${{ needs.prepare.outputs.susfs_ver }}${NM_TAG}_Build_${{ github.run_number }}.zip"
+                ;;
+              ksu_no_susfs)
+                RAW_ZIP_NAME="BMW_Perf_HyperOS4_Raw_Images_FinaSU_NoSuSFS${NM_TAG}_Build_${{ github.run_number }}.zip"
+                ;;
+              *)
+                RAW_ZIP_NAME="BMW_Perf_HyperOS4_Raw_Images_NoRoot${NM_TAG}_Build_${{ github.run_number }}.zip"
+                ;;
+            esac
+
+            (
+              cd "$IMG_DIR"
+              zip -9 -r "$OUT_ZIP_DIR/$RAW_ZIP_NAME" ./*
+            )
+            rm -rf "$IMG_DIR"
+            ls -lh "$OUT_ZIP_DIR/$RAW_ZIP_NAME"
+          fi
+
       - name: "📤 Upload Artifact (${{ matrix.artifact_name }})"
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact_name }}
-          path: kernel/BMW_Perf*.zip
+          path: |
+            kernel/BMW_Perf*.zip
+            raw_images/*.zip
           if-no-files-found: error
 
   fetch_ksu_managers_and_release:
@@ -414,7 +466,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: "📥 Download All Successful Kernel Artifacts"
+      - name: "📥 Download All Successful Kernel & Raw Image Artifacts"
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
@@ -700,15 +752,16 @@ jobs:
 
           echo "HAS_ANY_ASSET=true" >> "$GITHUB_OUTPUT"
           {
-            echo "### 🏎️ BMW Perf Kernel v12 (Multi-Manager + DT2W Fix)"
+            echo "### 🏎️ BMW Perf Kernel v12 (Multi-Manager + DT2W Fix + Raw Images + NoMount)"
             echo "- **Device:** POCO F4 (\`munch\`)"
             echo "- **Kernel Source:** \`${{ inputs.kernel_source }}\`"
             echo "- **Root Engine:** \`LyraVoid/FinaSU\` (\`${{ needs.prepare.outputs.finasu_ref }}\`)"
             echo "- **Multi-Manager Strict:** \`${{ needs.prepare.outputs.multi_manager_strict }}\`"
+            echo "- **NoMount:** \`${{ needs.prepare.outputs.enable_nomount }}\` (\`${{ needs.prepare.outputs.nomount_ref }}\`)"
             echo "- **SuSFS Version:** \`${{ needs.prepare.outputs.has_susfs == 'true' && needs.prepare.outputs.susfs_ver || 'N/A' }}\`"
             echo ""
             if [ "$ZIP_COUNT" -gt 0 ]; then
-              echo "### ✅ Kernel Packages (${ZIP_COUNT} file)"
+              echo "### ✅ Kernel & Raw Image Packages (${ZIP_COUNT} file)"
               echo "$ZIP_LIST" | while read -r zf; do
                 [ -n "$zf" ] && echo "- \`$(basename "$zf")\` ($(du -h "$zf" | cut -f1))"
               done
@@ -727,7 +780,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.release_tag }}
-          name: "🏎️ BMW Perf Kernel v12 (FinaSU Multi-Manager + DT2W Fix) NoMount - Build #${{ github.run_number }}"
+          name: "🏎️ BMW Perf Kernel v12 (Multi-Manager + DT2W Fix + Raw Images + NoMount) - Build #${{ github.run_number }}"
           body_path: /tmp/release_body.md
           files: |
             final_release_assets/**/*.zip
