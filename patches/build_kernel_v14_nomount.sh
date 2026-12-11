@@ -510,14 +510,33 @@ if os.path.isfile(gest_c):
         head, body, tail = m.group(1), m.group(2), m.group(3)
         if "v14_check_mode_before_suspend" in body:
             return head + body + tail
+        # Insert AFTER all top-of-function C89/C90 local variable declarations
+        lines = body.splitlines(True)
+        insert_idx = 0
+        decl_rx = re.compile(
+            r"^[ \t]*(?:(?:const|static|volatile|register|unsigned|signed|long|short|struct|enum|union)\s+)*"
+            r"(?:int|u8|u16|u32|u64|s8|s16|s32|s64|bool|char|void|size_t|ssize_t|struct\s+[A-Za-z0-9_]+)\b"
+            r"[^;()]*;\s*(?:/\*.*?\*/|//.*)?$"
+        )
+        for idx, line in enumerate(lines):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("/*") or stripped.startswith("//") or stripped.startswith("*"):
+                insert_idx = idx + 1
+                continue
+            if decl_rx.match(line):
+                insert_idx = idx + 1
+                continue
+            break
+
         guard = (
-            "\n\t/* v14_check_mode_before_suspend */\n"
+            "\t/* v14_check_mode_before_suspend (C90-safe) */\n"
             "\tif (!ts_data->gesture_mode || !(ts_data->gesture_status & 0x01)) {\n"
             "\t\tFTS_DEBUG(\"DT2W disabled by toggle, skip gesture suspend\");\n"
             "\t\treturn 0;\n"
             "\t}\n"
         )
-        return head + guard + body + tail
+        lines.insert(insert_idx, guard)
+        return head + "".join(lines) + tail
 
     s = re.sub(
         r"(int\s+fts_gesture_suspend\s*\([^)]*\)\s*\{)(.*?)(\n\})",
