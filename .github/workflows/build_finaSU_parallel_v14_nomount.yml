@@ -539,6 +539,7 @@ jobs:
           mkdir -p final_release_assets
           REPOS=(
             "LyraVoid/FinaSU"
+            "re-noroi/KernelSU"
             "tiann/KernelSU"
             "KOWX712/KernelSU"
             "KernelSU-Next/KernelSU-Next"
@@ -546,6 +547,33 @@ jobs:
             "SukiSU-Ultra/SukiSU-Ultra"
             "5ec1cff/KernelSU"
           )
+
+          fetch_noroi_action_apk() {
+            local RUN_ID
+            RUN_ID=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/re-noroi/KernelSU/actions/runs?status=completed&conclusion=success&per_page=10" \
+              | jq -r '([ .workflow_runs[] | select(.name | test("build|manager|ci|apk|release"; "i")) | .id ] | first) // .workflow_runs[0].id // empty')
+            [ -z "$RUN_ID" ] && return 0
+
+            local DL_URL
+            DL_URL=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/re-noroi/KernelSU/actions/runs/${RUN_ID}/artifacts" \
+              | jq -r '[ .artifacts[] | select(.name | test("manager|apk|noroi|ksu"; "i")) ] | first | .archive_download_url // empty')
+            [ -z "$DL_URL" ] && return 0
+
+            curl -fLSs -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -o "noroi_art_$$.zip" "$DL_URL" || true
+            if [ -s "noroi_art_$$.zip" ]; then
+              mkdir -p "noroi_art_$$_dir"
+              unzip -q -o "noroi_art_$$.zip" -d "noroi_art_$$_dir/" || true
+              local FOUND_APK
+              FOUND_APK=$(find "noroi_art_$$_dir" -type f -name "*.apk" | grep -iE "arm64-v8a|arm64|release" | head -n 1 || true)
+              [ -z "$FOUND_APK" ] && FOUND_APK=$(find "noroi_art_$$_dir" -type f -name "*.apk" | head -n 1 || true)
+              if [ -n "$FOUND_APK" ]; then
+                cp "$FOUND_APK" "final_release_assets/Action_noroiSU_$(basename "$FOUND_APK")"
+              fi
+              rm -rf "noroi_art_$$.zip" "noroi_art_$$_dir"
+            fi
+          }
 
           for repo in "${REPOS[@]}"; do
             (
@@ -567,10 +595,15 @@ jobs:
               RAW_FILE_NAME=$(echo "$ASSET_INFO" | jq -r '.asset.name // empty')
               VERSION_TAG=$(echo "$ASSET_INFO" | jq -r '.tag // empty')
               if [ -n "$APK_URL" ]; then
-                curl -fLSs -o "final_release_assets/${OWNER}_${VERSION_TAG}_${RAW_FILE_NAME}" "$APK_URL" || true
+                if [ "$repo" = "re-noroi/KernelSU" ]; then
+                  curl -fLSs -o "final_release_assets/Release_noroiSU_${VERSION_TAG}_${RAW_FILE_NAME}" "$APK_URL" || true
+                else
+                  curl -fLSs -o "final_release_assets/${OWNER}_${VERSION_TAG}_${RAW_FILE_NAME}" "$APK_URL" || true
+                fi
               fi
             ) &
           done
+          fetch_noroi_action_apk &
           wait
 
       - name: "🚀 Publish Release"
