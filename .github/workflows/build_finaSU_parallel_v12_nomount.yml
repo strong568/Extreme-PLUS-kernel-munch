@@ -408,7 +408,7 @@ jobs:
           if-no-files-found: error
 
   fetch_ksu_managers_and_release:
-    name: "📲 Collect Successful Builds & Publish Release"
+    name: "📲 Collect Successful Builds, Fetch Managers & Publish Release"
     needs: [prepare, build_kernel]
     if: ${{ always() && needs.prepare.result == 'success' && !cancelled() }}
     runs-on: ubuntu-latest
@@ -430,19 +430,275 @@ jobs:
           name: finasu_matched_apk
           path: final_release_assets
 
+      - name: "🔍 Fetch Latest Manager APKs (Releases & Actions)"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p final_release_assets
+
+          REPOS=(
+            "rsuntk/KernelSU"
+            "tiann/KernelSU"
+            "Baka-SU/BakaSU"
+            "SukiSU-Ultra/SukiSU-Ultra"
+            "backslashxx/KernelSU"
+            "KernelSU-Next/KernelSU-Next"
+            "midori01/KernelSU"
+            "LyraVoid/FinaSU"
+          )
+
+          # 1. Quét Releases từ các repo GitHub
+          for repo in "${REPOS[@]}"; do
+            echo "========================================"
+            echo "[*] Processing Release: $repo"
+            OWNER="${repo%%/*}"
+            API_URL="https://api.github.com/repos/${repo}/releases"
+            DATA=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" "$API_URL")
+
+            IS_ARRAY=$(echo "$DATA" | jq -r 'if type == "array" then "yes" else "no" end' 2>/dev/null || echo "no")
+            if [ "$IS_ARRAY" != "yes" ]; then
+              ERR_MSG=$(echo "$DATA" | jq -r '.message // "Invalid JSON response"' 2>/dev/null)
+              echo "⚠️ Skipping Release for $repo (API Message: $ERR_MSG)"
+              continue
+            fi
+
+            if [[ "$repo" == "Baka-SU/BakaSU" ]]; then
+              BAKA_REL_URL=$(echo "$DATA" | jq -r '[ .[].assets[]? | select(.name | test("bakasu.*\\.apk$"; "i")) ] | first | .browser_download_url // empty')
+              BAKA_REL_NAME=$(echo "$DATA" | jq -r '[ .[].assets[]? | select(.name | test("bakasu.*\\.apk$"; "i")) ] | first | .name // empty')
+              RESUKI_REL_URL=$(echo "$DATA" | jq -r '[ .[].assets[]? | select(.name | test("resuki.*\\.apk$|ksu.*\\.apk$"; "i")) ] | first | .browser_download_url // empty')
+              RESUKI_REL_NAME=$(echo "$DATA" | jq -r '[ .[].assets[]? | select(.name | test("resuki.*\\.apk$|ksu.*\\.apk$"; "i")) ] | first | .name // empty')
+
+              [ -n "$BAKA_REL_URL" ] && curl -fLSs -o "final_release_assets/Release_BakaSU_${BAKA_REL_NAME}" "$BAKA_REL_URL" || true
+              [ -n "$RESUKI_REL_URL" ] && curl -fLSs -o "final_release_assets/Release_ReSukiSU_${RESUKI_REL_NAME}" "$RESUKI_REL_URL" || true
+
+              if [ -z "$BAKA_REL_URL" ] && [ -z "$RESUKI_REL_URL" ]; then
+                GENERIC_APK=$(echo "$DATA" | jq -c '[ .[].assets[]? | select(.name | test("arm64.*\\.apk$|\\.apk$"; "i")) ] | first // empty')
+                GEN_URL=$(echo "$GENERIC_APK" | jq -r '.browser_download_url // empty')
+                GEN_NAME=$(echo "$GENERIC_APK" | jq -r '.name // empty')
+                [ -n "$GEN_URL" ] && curl -fLSs -o "final_release_assets/Release_${GEN_NAME}" "$GEN_URL" || true
+              fi
+              continue
+            fi
+
+            ASSET_INFO=$(echo "$DATA" | jq -c '
+              [ .[] | select(type == "object") | {
+                  tag: .tag_name,
+                  asset: (
+                    (.assets[]? | select(.name | test("arm64-v8a.*\\.apk$"; "i"))) //
+                    (.assets[]? | select(.name | test("universal.*\\.apk$"; "i"))) //
+                    (.assets[]? | select(.name | test("\\.apk$"; "i")))
+                  )
+                }
+              ] | map(select(.asset != null)) | first // empty
+            ')
+
+            APK_URL=$(echo "$ASSET_INFO" | jq -r '.asset.browser_download_url // empty')
+            RAW_FILE_NAME=$(echo "$ASSET_INFO" | jq -r '.asset.name // empty')
+            VERSION_TAG=$(echo "$ASSET_INFO" | jq -r '.tag // empty')
+
+            if [ -n "$APK_URL" ]; then
+              if [[ "$repo" == "SukiSU-Ultra/SukiSU-Ultra" ]]; then
+                FILE_NAME="Release_SukiSU_${RAW_FILE_NAME}"
+              elif [[ "$repo" == "KernelSU-Next/KernelSU-Next" ]]; then
+                FILE_NAME="Release_KernelSU_Next_${VERSION_TAG}.apk"
+              elif [[ "$repo" == "midori01/KernelSU" ]]; then
+                FILE_NAME="Release_midori01_${RAW_FILE_NAME}"
+              elif [[ "$repo" == "LyraVoid/FinaSU" ]]; then
+                FILE_NAME="Release_FinaSU_${RAW_FILE_NAME}"
+              else
+                FILE_NAME="Release_${OWNER}_Manager_${VERSION_TAG}.apk"
+              fi
+
+              curl -fLSs -o "final_release_assets/$FILE_NAME" "$APK_URL" || wget -q -O "final_release_assets/$FILE_NAME" "$APK_URL" || true
+            fi
+          done
+
+          # 2. Lấy APK Action đặc thù từ Baka-SU/BakaSU
+          echo "========================================"
+          echo "[*] Fetching Actions Runs from Baka-SU/BakaSU..."
+          BAKA_RUNS_JSON=$(curl -sL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/Baka-SU/BakaSU/actions/runs?status=completed&conclusion=success&branch=main&per_page=30")
+
+          FOUND_BAKA=0
+          FOUND_RESUKI=0
+          FOUND_SPOOFED=0
+
+          for RUN_ID in $(echo "$BAKA_RUNS_JSON" | jq -r '.workflow_runs[]? | select(.event != "pull_request") | .id'); do
+            [ "$FOUND_BAKA" -eq 1 ] && [ "$FOUND_RESUKI" -eq 1 ] && [ "$FOUND_SPOOFED" -eq 1 ] && break
+            [ -z "$RUN_ID" ] || [ "$RUN_ID" == "null" ] && continue
+
+            ART_JSON=$(curl -sL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/Baka-SU/BakaSU/actions/runs/${RUN_ID}/artifacts")
+
+            for b64 in $(echo "$ART_JSON" | jq -r '.artifacts[]? | @base64'); do
+              [ -z "$b64" ] && continue
+              _decoded=$(echo "$b64" | base64 --decode)
+              ART_NAME=$(echo "$_decoded" | jq -r '.name // empty')
+              ART_URL=$(echo "$_decoded" | jq -r '.archive_download_url // empty')
+              [ -z "$ART_URL" ] && continue
+
+              IS_SPOOFED=0
+              IS_RESUKI=0
+              IS_NORMAL=0
+
+              if echo "$ART_NAME" | grep -qi "spoof"; then
+                [ "$FOUND_SPOOFED" -eq 1 ] && continue
+                IS_SPOOFED=1
+              elif echo "$ART_NAME" | grep -qi "resuki"; then
+                [ "$FOUND_RESUKI" -eq 1 ] && continue
+                IS_RESUKI=1
+              elif echo "$ART_NAME" | grep -qiE "manager|apk"; then
+                [ "$FOUND_BAKA" -eq 1 ] && continue
+                IS_NORMAL=1
+              else
+                continue
+              fi
+
+              TMP_ZIP="temp_bakasu_$$.zip"
+              TMP_DIR="ext_bakasu_$$"
+              curl -fLSs -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -o "$TMP_ZIP" "$ART_URL" || true
+
+              if [ -s "$TMP_ZIP" ]; then
+                mkdir -p "$TMP_DIR"
+                unzip -q -o "$TMP_ZIP" -d "$TMP_DIR/" || true
+
+                TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | grep -v -i "\.pr" | grep -i "arm64-v8a-release" | head -n 1 || true)
+                [ -z "$TARGET_APK" ] && TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | grep -v -i "\.pr" | grep -i "arm64.*release" | head -n 1 || true)
+                [ -z "$TARGET_APK" ] && TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | grep -v -i "\.pr" | head -n 1 || true)
+
+                if [ -n "$TARGET_APK" ]; then
+                  RAW_NAME=$(basename "$TARGET_APK")
+                  if [ "$IS_SPOOFED" -eq 1 ]; then
+                    cp "$TARGET_APK" "final_release_assets/Action_Spoofed_BakaSU_${RAW_NAME}"
+                    FOUND_SPOOFED=1
+                  elif [ "$IS_RESUKI" -eq 1 ]; then
+                    cp "$TARGET_APK" "final_release_assets/Action_ReSukiSU_${RAW_NAME}"
+                    FOUND_RESUKI=1
+                  elif [ "$IS_NORMAL" -eq 1 ]; then
+                    if echo "$RAW_NAME" | grep -qi "resuki"; then
+                      if [ "$FOUND_RESUKI" -eq 0 ]; then
+                        cp "$TARGET_APK" "final_release_assets/Action_ReSukiSU_${RAW_NAME}"
+                        FOUND_RESUKI=1
+                      fi
+                    else
+                      cp "$TARGET_APK" "final_release_assets/Action_BakaSU_${RAW_NAME}"
+                      FOUND_BAKA=1
+                    fi
+                  fi
+                fi
+                rm -rf "$TMP_DIR"
+              fi
+              rm -f "$TMP_ZIP"
+            done
+          done
+
+          # 3. Quét Actions Artifacts chung cho các repo còn lại
+          fetch_latest_action_apk() {
+            local REPO="$1"
+            local PREFIX="$2"
+
+            echo "========================================"
+            echo "[*] Fetching latest Actions artifact from $REPO..."
+            local RUNS_JSON
+            RUNS_JSON=$(curl -sL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${REPO}/actions/runs?status=completed&conclusion=success&per_page=15")
+
+            local MSG
+            MSG=$(echo "$RUNS_JSON" | jq -r '.message // empty' 2>/dev/null)
+            [ -n "$MSG" ] && return 0
+
+            local FOUND=0
+            for RUN_ID in $(echo "$RUNS_JSON" | jq -r '.workflow_runs[]? | select(.event != "pull_request") | .id'); do
+              [ "$FOUND" -eq 1 ] && break
+              [ -z "$RUN_ID" ] || [ "$RUN_ID" == "null" ] && continue
+
+              local ART_JSON
+              ART_JSON=$(curl -sL \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${REPO}/actions/runs/${RUN_ID}/artifacts")
+
+              local DL_URL
+              DL_URL=$(echo "$ART_JSON" | jq -r '[ .artifacts[]? | select(.expired == false and (.name | test("manager|apk|ksu|sukisu|finasu"; "i"))) ] | first | .archive_download_url // empty')
+
+              if [ -n "$DL_URL" ]; then
+                local TMP_ZIP="temp_act_$$.zip"
+                local TMP_DIR="ext_act_$$"
+                curl -fLSs -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -o "$TMP_ZIP" "$DL_URL" || true
+
+                if [ -s "$TMP_ZIP" ]; then
+                  mkdir -p "$TMP_DIR"
+                  unzip -q -o "$TMP_ZIP" -d "$TMP_DIR/" || true
+
+                  local TARGET_APK
+                  TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | grep -iE "arm64-v8a|arm64" | head -n 1 || true)
+                  [ -z "$TARGET_APK" ] && TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | head -n 1 || true)
+                  [ -z "$TARGET_APK" ] && TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | head -n 1 || true)
+
+                  if [ -n "$TARGET_APK" ]; then
+                    local ORIG_NAME
+                    ORIG_NAME=$(basename "$TARGET_APK")
+                    cp "$TARGET_APK" "final_release_assets/Action_${PREFIX}_${ORIG_NAME}"
+                    FOUND=1
+                  fi
+                  rm -rf "$TMP_DIR"
+                fi
+                rm -f "$TMP_ZIP"
+              fi
+            done
+          }
+
+          ACTION_REPOS=(
+            "tiann/KernelSU:tiann"
+            "rsuntk/KernelSU:rsuntk"
+            "SukiSU-Ultra/SukiSU-Ultra:SukiSU"
+            "backslashxx/KernelSU:backslashxx"
+            "KernelSU-Next/KernelSU-Next:KernelSU_Next"
+            "KOWX712/KernelSU:KOWX"
+            "midori01/KernelSU:midori01"
+            "LyraVoid/FinaSU:FinaSU"
+          )
+
+          for entry in "${ACTION_REPOS[@]}"; do
+            REPO_NAME="${entry%%:*}"
+            FILE_PREFIX="${entry##*:}"
+            fetch_latest_action_apk "$REPO_NAME" "$FILE_PREFIX"
+          done
+
+          echo "========================================"
+          echo "Total APKs fetched: $(find final_release_assets -type f -name "*.apk" | wc -l)"
+          ls -lh final_release_assets/
+
+      - name: "📦 Upload APKs as Action Artifact"
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: KernelSU_Managers_All
+          path: final_release_assets/*.apk
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: "📋 Verify Successful Builds & Prepare Release Notes"
         id: check_assets
         run: |
           mkdir -p final_release_assets
           ZIP_LIST=$(find final_release_assets -type f -name "*.zip" | sort || true)
           ZIP_COUNT=$(echo "$ZIP_LIST" | grep -c '\.zip$' || true)
+          APK_LIST=$(find final_release_assets -type f -name "*.apk" | sort || true)
+          APK_COUNT=$(echo "$APK_LIST" | grep -c '\.apk$' || true)
 
-          if [ "$ZIP_COUNT" -eq 0 ]; then
-            echo "HAS_ANY_ZIP=false" >> "$GITHUB_OUTPUT"
+          if [ "$ZIP_COUNT" -eq 0 ] && [ "$APK_COUNT" -eq 0 ]; then
+            echo "HAS_ANY_ASSET=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          echo "HAS_ANY_ZIP=true" >> "$GITHUB_OUTPUT"
+          echo "HAS_ANY_ASSET=true" >> "$GITHUB_OUTPUT"
           {
             echo "### 🏎️ BMW Perf Kernel v12 (Multi-Manager + DT2W Fix)"
             echo "- **Device:** POCO F4 (\`munch\`)"
@@ -451,13 +707,23 @@ jobs:
             echo "- **Multi-Manager Strict:** \`${{ needs.prepare.outputs.multi_manager_strict }}\`"
             echo "- **SuSFS Version:** \`${{ needs.prepare.outputs.has_susfs == 'true' && needs.prepare.outputs.susfs_ver || 'N/A' }}\`"
             echo ""
-            echo "$ZIP_LIST" | while read -r zf; do
-              [ -n "$zf" ] && echo "- \`$(basename "$zf")\` ($(du -h "$zf" | cut -f1))"
-            done
+            if [ "$ZIP_COUNT" -gt 0 ]; then
+              echo "### ✅ Kernel Packages (${ZIP_COUNT} file)"
+              echo "$ZIP_LIST" | while read -r zf; do
+                [ -n "$zf" ] && echo "- \`$(basename "$zf")\` ($(du -h "$zf" | cut -f1))"
+              done
+              echo ""
+            fi
+            if [ "$APK_COUNT" -gt 0 ]; then
+              echo "### 📦 KernelSU Managers Collection (${APK_COUNT} APK)"
+              echo "$APK_LIST" | while read -r af; do
+                [ -n "$af" ] && echo "- \`$(basename "$af")\` ($(du -h "$af" | cut -f1))"
+              done
+            fi
           } > /tmp/release_body.md
 
       - name: "🚀 Publish Release"
-        if: steps.check_assets.outputs.HAS_ANY_ZIP == 'true'
+        if: steps.check_assets.outputs.HAS_ANY_ASSET == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.release_tag }}
@@ -465,6 +731,7 @@ jobs:
           body_path: /tmp/release_body.md
           files: |
             final_release_assets/**/*.zip
+            final_release_assets/**/*.apk
           draft: false
           prerelease: false
         env:
