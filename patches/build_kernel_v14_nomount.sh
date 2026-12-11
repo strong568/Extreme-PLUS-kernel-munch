@@ -181,10 +181,11 @@ patch_finasu_multi_manager() {
     local apk_c="$ksu_root/manager/apk_sign.c"
     [ -f "$apk_c" ] || apk_c="$ksu_root/apk_sign.c"
 
-    echo "[*] v14 Complete: Patching multi-manager whitelist + 8 backup SHA-256 in ($apk_c)..."
+    echo "[*] Patching FinaSU apk_sign.c (exact match for FinaSU check_block & apk_sign_keys)..."
     FINASU_APK_SIGN_C="$apk_c" \
-    FINASU_EXTRA_SHA256="${FINASU_EXTRA_SHA256}" \
-    FINASU_CERT_HASH="${FINASU_CERT_HASH}" \
+    FINASU_EXTRA_SHA256="${FINASU_EXTRA_SHA256:-}" \
+    FINASU_CERT_HASH="${FINASU_CERT_HASH:-}" \
+    FINASU_CERT_SIZE="${FINASU_CERT_SIZE:-}" \
     python3 - << 'PYEOF'
 import os, re
 
@@ -195,32 +196,20 @@ if not apk_c or not os.path.isfile(apk_c):
 s = open(apk_c, "r", encoding="utf-8", errors="ignore").read()
 orig = s
 
-# 1. Mark all preset manager entries in apk_sign_keys[] as APK_SIGN_FLAG_TRUSTED
-arr_m = re.search(r"(static\s+(?:const\s+)?apk_sign_key_t\s+apk_sign_keys\[\]\s*=\s*\{)(.*?)(\n\};)", s, re.DOTALL)
-if arr_m:
-    prefix, body, suffix = arr_m.group(1), arr_m.group(2), arr_m.group(3)
-    trusted_tok = "APK_SIGN_FLAG_TRUSTED" if "APK_SIGN_FLAG_TRUSTED" in s else "1"
-    entry_rx = re.compile(
-        r'(\{\s*[^,{}]+,\s*"[0-9a-fA-F]{64}"\s*,\s*)([A-Za-z0-9_]+)(\s*(?:,|\}))',
-        re.DOTALL,
-    )
-    new_body = entry_rx.sub(rf'\g<1>{trusted_tok}\g<3>', body)
-    s = s[:arr_m.start()] + prefix + new_body + suffix + s[arr_m.end():]
+cert_size_raw = os.environ.get("FINASU_CERT_SIZE", "").strip()
+cert_hash_raw = os.environ.get("FINASU_CERT_HASH", "").strip().lower()
+extra_raw = os.environ.get("FINASU_EXTRA_SHA256", "").strip()
 
-# 2. Collect matched APK cert hash + user extra hashes + 8 backup SHA-256 hashes (FinaSU, noroiSU, SukiSU, KowSU, KSU-Next, etc.)
-existing_in_file = set(h.lower() for h in re.findall(r'"([0-9a-fA-F]{64})"', s))
+cert_size_val = None
+if cert_size_raw:
+    try:
+        cert_size_val = int(cert_size_raw, 0)
+        if cert_size_val <= 0:
+            cert_size_val = None
+    except ValueError:
+        cert_size_val = None
 
-combined_extra = " ".join([
-    os.environ.get("FINASU_CERT_HASH", "").strip(),
-    os.environ.get("FINASU_EXTRA_SHA256", "").strip(),
-])
-user_hashes = [
-    h.strip().lower()
-    for h in re.split(r"[,\s]+", combined_extra)
-    if re.fullmatch(r"[0-9a-fA-F]{64}", h.strip())
-]
-
-known_real_manager_hashes = [
+backup_hashes = [
     "b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42",
     "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458",
     "d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64",
@@ -231,57 +220,86 @@ known_real_manager_hashes = [
     "cb4c3be2293943b82bd85c77a93c2317d34b99b8dc1b323b75ff8cebb4b2c2ba",
 ]
 
-all_extra = []
-for h in (user_hashes + known_real_manager_hashes):
-    if re.fullmatch(r"[0-9a-f]{64}", h) and h not in existing_in_file and h not in all_extra:
-        all_extra.append(h)
+user_hashes = [
+    h.strip().lower()
+    for h in re.split(r"[,\s]+", extra_raw)
+    if re.fullmatch(r"[0-9a-fA-F]{64}", h.strip())
+]
 
-if all_extra and "finasu_extra_manager_hashes" not in s:
-    arr_items = ",\n\t".join(f'"{h}"' for h in all_extra)
-    helper_block = (
-        "/* v14 Complete multi-manager & 8 backup SHA-256 whitelist */\n"
-        "static const char *const finasu_extra_manager_hashes[] = {\n\t" + arr_items + "\n};\n"
-        "static bool finasu_match_extra_manager_hash(const char *sha256_str)\n"
-        "{\n"
-        "\tsize_t i;\n"
-        "\tif (!sha256_str)\n"
-        "\t\treturn false;\n"
-        "\tfor (i = 0; i < ARRAY_SIZE(finasu_extra_manager_hashes); i++) {\n"
-        "\t\tif (!strcasecmp(sha256_str, finasu_extra_manager_hashes[i]))\n"
-        "\t\t\treturn true;\n"
-        "\t}\n"
-        "\treturn false;\n"
-        "}\n"
+# 1. Trust preset entries in apk_sign_keys[] when KSU_PRESET_MANAGER_MASK is active
+arr_m = re.search(r"(static\s+apk_sign_key_t\s+apk_sign_keys\[\]\s*=\s*\{)(.*?)(\n\};)", s, re.DOTALL)
+if arr_m:
+    prefix, body, suffix = arr_m.group(1), arr_m.group(2), arr_m.group(3)
+    new_body = re.sub(
+        r'(\{\s*0x[0-9a-fA-F]+,\s*"[0-9a-fA-F]{64}",\s*)0(\s*,\s*"[^"]+"\s*\})',
+        r'\1APK_SIGN_FLAG_TRUSTED\2',
+        body,
     )
-    target_fn = re.search(r"static\s+(?:__always_inline\s+)?bool\s+check_block\s*\([^)]*\)\s*\{", s)
-    if target_fn:
-        idx = target_fn.start()
-        s = s[:idx] + helper_block + "\n" + s[idx:]
-        ret_m = re.search(r"(\n\s*return\s+false;\s*\n\}\s*\n\nstatic\s+(?:__always_inline\s+)?bool\s+check_v2_signature)", s)
-        if ret_m:
-            hook = (
-                "\n\tif (finasu_match_extra_manager_hash(hash_str)) {\n"
-                "\t\tif (match) {\n"
-                "\t\t\tmatch->index = -1;\n"
-                "\t\t\tmatch->trusted = true;\n"
-                "\t\t\tmatch->preset = false;\n"
-                "\t\t\tmatch->dynamic = true;\n"
-                "\t\t\tmatch->size = certificate_size;\n"
-                "\t\t\tmatch->name = \"v14_extra\";\n"
-                "\t\t\tstrscpy(match->hash, hash_str, sizeof(match->hash));\n"
-                "\t\t}\n"
-                "\t\treturn true;\n"
-                "\t}\n"
+    extra_entries = []
+    if cert_size_val is not None and re.fullmatch(r"[0-9a-f]{64}", cert_hash_raw):
+        extra_entries.append(
+            f'    {{ 0x{cert_size_val:x}, "{cert_hash_raw}", APK_SIGN_FLAG_TRUSTED, "FinaSU_Matched" }},'
+        )
+    for idx, h in enumerate(user_hashes):
+        extra_entries.append(
+            f'    {{ 0, "{h}", APK_SIGN_FLAG_TRUSTED, "FinaSU_Extra_{idx}" }},'
+        )
+    if extra_entries and "FinaSU_Matched" not in new_body:
+        new_body = new_body.rstrip() + "\n" + "\n".join(extra_entries)
+    s = s[:arr_m.start()] + prefix + new_body + suffix + s[arr_m.end():]
+
+# 2. Add hash-only fallback match in check_block() in case APK signature byte length differs
+all_match_hashes = []
+for h in ([cert_hash_raw] + user_hashes + backup_hashes):
+    if re.fullmatch(r"[0-9a-f]{64}", h) and h not in all_match_hashes:
+        all_match_hashes.append(h)
+
+if all_match_hashes and "finasu_matched_sha256_list" not in s:
+    arr_str = ",\n    ".join(f'"{h}"' for h in all_match_hashes)
+    helper_code = (
+        "/* Matched FinaSU & backup manager SHA-256 list */\n"
+        "static const char *const finasu_matched_sha256_list[] = {\n    " + arr_str + "\n};\n\n"
+        "static bool finasu_is_matched_hash(const char *sha256_str)\n"
+        "{\n"
+        "    int idx;\n"
+        "    if (!sha256_str)\n"
+        "        return false;\n"
+        "    for (idx = 0; idx < (int)ARRAY_SIZE(finasu_matched_sha256_list); idx++) {\n"
+        "        if (strcasecmp(finasu_matched_sha256_list[idx], sha256_str) == 0)\n"
+        "            return true;\n"
+        "    }\n"
+        "    return false;\n"
+        "}\n\n"
+    )
+    cb_m = re.search(r"static\s+bool\s+check_block\s*\([^)]*\)\s*\{", s)
+    if cb_m:
+        s = s[:cb_m.start()] + helper_code + s[cb_m.start():]
+        end_cb = re.search(r"(\n#endif\n\n    return false;\n\})", s)
+        if end_cb:
+            hook_code = (
+                "\n\n    if (finasu_is_matched_hash(hash_str)) {\n"
+                "        if (match) {\n"
+                "            match->index = -1;\n"
+                "            match->trusted = true;\n"
+                "            match->preset = false;\n"
+                "            match->dynamic = true;\n"
+                "            match->size = certificate_size;\n"
+                "            match->name = \"finasu_matched\";\n"
+                "            strscpy(match->hash, hash_str, sizeof(match->hash));\n"
+                "        }\n"
+                "        return true;\n"
+                "    }"
             )
-            s = s[:ret_m.start()] + hook + s[ret_m.start():]
+            s = s[:end_cb.start()] + hook_code + s[end_cb.start():]
 
 if s != orig:
     open(apk_c, "w", encoding="utf-8").write(s)
-    print(f"  [+] Patched apk_sign.c with {len(all_extra)} multi-manager & backup SHA-256 entries + APK_SIGN_FLAG_TRUSTED")
+    print(f"  [+] Updated {apk_c}: cert_size={cert_size_raw or 'auto'}, cert_hash={cert_hash_raw or 'none'}, total_hashes={len(all_match_hashes)}")
 else:
-    print("  [*] apk_sign.c already has preset managers trusted or unchanged.")
+    print("  [*] apk_sign.c already up to date.")
 PYEOF
 }
+
 patch_finasu_419_compat() {
     local KSU_DIR="drivers/kernelsu"
     [ -d "$KSU_DIR" ] || return 0
