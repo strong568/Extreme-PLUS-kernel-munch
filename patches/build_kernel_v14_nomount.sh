@@ -1,8 +1,8 @@
 #!/bin/bash
 # ==============================================================================
-# BMW Perf Kernel Build Script v14 Complete (Full Linux 4.19 Port + SELinux + AOSP DT2W Toggle Fix + noroiSU + 8 Backup SHA-256)
+# BMW Perf Kernel Build Script v14 Complete (Full Linux 4.19 Port + SELinux + AOSP DT2W Toggle Fix + FinaSU / HyperSU + NoMount)
 # Device: POCO F4 (munch) | Targets: HyperOS 4 / HyperOS & AOSP (Android 13–17)
-# Root Engine: LyraVoid/FinaSU (https://github.com/LyraVoid/FinaSU)
+# Root Engines: LyraVoid/FinaSU & HyperSU-Team/HyperSU
 # ==============================================================================
 
 set -e
@@ -20,7 +20,7 @@ DEFCONFIG="${DEVICE_NAME}_defconfig"
 ROOT_MODE="${2:-ksu_susfs}"
 ROOT_MODE=$(echo "$ROOT_MODE" | tr '[:upper:]' '[:lower:]')
 case "$ROOT_MODE" in
-    ksu_susfs|susfs|root|ksu|finasu|true|1)
+    ksu_susfs|susfs|root|ksu|finasu|hypersu|true|1)
         ROOT_MODE="ksu_susfs"
         ;;
     ksu_no_susfs|nosusfs|no_susfs|ksunosusfs)
@@ -48,10 +48,39 @@ case "$TARGET_OS" in
     *) TARGET_OS="both" ;;
 esac
 
+ROOT_ENGINE="${ROOT_ENGINE:-finasu}"
+ROOT_ENGINE=$(echo "$ROOT_ENGINE" | tr '[:upper:]' '[:lower:]')
+case "$ROOT_ENGINE" in
+    hypersu|hyper) ROOT_ENGINE="hypersu" ;;
+    *) ROOT_ENGINE="finasu" ;;
+esac
+
 FINASU_REF="${FINASU_REF:-master}"
+HYPERSU_REF="${HYPERSU_REF:-main}"
 NOROI_REF="${NOROI_REF:-main}"
 FINASU_SETUP_URL="https://raw.githubusercontent.com/LyraVoid/FinaSU/${FINASU_REF}/kernel/setup.sh"
+HYPERSU_SETUP_URL="https://raw.githubusercontent.com/HyperSU-Team/HyperSU/${HYPERSU_REF}/kernel/setup.sh"
 NOROI_SETUP_URL="https://raw.githubusercontent.com/re-noroi/KernelSU/${NOROI_REF}/kernel/setup.sh"
+HYPERSU_DEFAULT_SHA256="aaef52d74182a668b257065f27a53ecb3669047826c5090ed8102af6a7c3bcc4"
+
+if [ "$ROOT_ENGINE" = "hypersu" ]; then
+    ACTIVE_ENGINE_NAME="HyperSU"
+    ACTIVE_ENGINE_REF="${HYPERSU_REF}"
+    ACTIVE_SETUP_URL="${HYPERSU_SETUP_URL}"
+    if [ -z "${FINASU_EXTRA_SHA256:-}" ]; then
+        FINASU_EXTRA_SHA256="${HYPERSU_DEFAULT_SHA256}"
+    else
+        case ",${FINASU_EXTRA_SHA256}," in
+            *",${HYPERSU_DEFAULT_SHA256},"*) ;;
+            *) FINASU_EXTRA_SHA256="${FINASU_EXTRA_SHA256},${HYPERSU_DEFAULT_SHA256}" ;;
+        esac
+    fi
+else
+    ACTIVE_ENGINE_NAME="FinaSU"
+    ACTIVE_ENGINE_REF="${FINASU_REF}"
+    ACTIVE_SETUP_URL="${FINASU_SETUP_URL}"
+fi
+
 FINASU_CERT_SIZE="${FINASU_CERT_SIZE:-}"
 FINASU_CERT_HASH="${FINASU_CERT_HASH:-}"
 FINASU_EXTRA_SHA256="${FINASU_EXTRA_SHA256:-}"
@@ -81,9 +110,9 @@ if [ -z "${SUSFS_VER:-}" ]; then
 fi
 
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "🚀 BMW Perf Build Engine v14 Complete (Full Linux 4.19 Port + SELinux + AOSP DT2W Toggle Fix + noroiSU) Initiated!"
+echo "🚀 BMW Perf Build Engine v14 Complete (Full Linux 4.19 Port + SELinux + AOSP DT2W Toggle Fix + ${ACTIVE_ENGINE_NAME}) Initiated!"
 echo "   Device       : POCO F4 (munch / SM8250-AC)"
-echo "   Root Engine  : FinaSU (${FINASU_REF})"
+echo "   Root Engine  : ${ACTIVE_ENGINE_NAME} (${ACTIVE_ENGINE_REF})"
 echo "   Root Mode    : ${ROOT_MODE}"
 echo "   SuSFS Version: ${SUSFS_VER}"
 echo "   Target Mode  : ${TARGET_OS}"
@@ -117,7 +146,7 @@ CONFIG_NET_SCH_FQ_CODEL=y
 EOF
 
 # ------------------------------------------
-# 2. Helper Functions for Dynamic FinaSU Kconfig Detection
+# 2. Helper Functions for Dynamic Kconfig Detection
 # ------------------------------------------
 KSU_KCONFIG=""
 
@@ -125,7 +154,8 @@ find_ksu_kconfig() {
     for candidate in \
         "drivers/kernelsu/Kconfig" \
         "KernelSU/kernel/Kconfig" \
-        "FinaSU/kernel/Kconfig"; do
+        "FinaSU/kernel/Kconfig" \
+        "HyperSU/kernel/Kconfig"; do
         if [ -f "$candidate" ]; then
             KSU_KCONFIG="$candidate"
             return 0
@@ -165,12 +195,12 @@ cfg_disable_if_exists() {
 }
 
 # ------------------------------------------
-# 3. FinaSU Setup & Comprehensive Linux 4.19 Compatibility Patcher
+# 3. Root Engine Setup & Comprehensive Linux 4.19 Compatibility Patcher
 # ------------------------------------------
 
 patch_finasu_multi_manager() {
     local ksu_root=""
-    for d in "drivers/kernelsu" "FinaSU/kernel" "KernelSU/kernel"; do
+    for d in "drivers/kernelsu" "FinaSU/kernel" "HyperSU/kernel" "KernelSU/kernel"; do
         if [ -f "$d/manager/apk_sign.c" ] || [ -f "$d/apk_sign.c" ]; then
             ksu_root="$d"
             break
@@ -181,7 +211,7 @@ patch_finasu_multi_manager() {
     local apk_c="$ksu_root/manager/apk_sign.c"
     [ -f "$apk_c" ] || apk_c="$ksu_root/apk_sign.c"
 
-    echo "[*] Patching FinaSU apk_sign.c (exact match for FinaSU check_block & apk_sign_keys)..."
+    echo "[*] Patching ${ACTIVE_ENGINE_NAME} apk_sign.c (exact match for check_block & apk_sign_keys)..."
     FINASU_APK_SIGN_C="$apk_c" \
     FINASU_EXTRA_SHA256="${FINASU_EXTRA_SHA256:-}" \
     FINASU_CERT_HASH="${FINASU_CERT_HASH:-}" \
@@ -210,6 +240,7 @@ if cert_size_raw:
         cert_size_val = None
 
 backup_hashes = [
+    "aaef52d74182a668b257065f27a53ecb3669047826c5090ed8102af6a7c3bcc4",
     "b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42",
     "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458",
     "d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64",
@@ -226,7 +257,6 @@ user_hashes = [
     if re.fullmatch(r"[0-9a-fA-F]{64}", h.strip())
 ]
 
-# 1. Trust preset entries in apk_sign_keys[] when KSU_PRESET_MANAGER_MASK is active
 arr_m = re.search(r"(static\s+apk_sign_key_t\s+apk_sign_keys\[\]\s*=\s*\{)(.*?)(\n\};)", s, re.DOTALL)
 if arr_m:
     prefix, body, suffix = arr_m.group(1), arr_m.group(2), arr_m.group(3)
@@ -238,17 +268,16 @@ if arr_m:
     extra_entries = []
     if cert_size_val is not None and re.fullmatch(r"[0-9a-f]{64}", cert_hash_raw):
         extra_entries.append(
-            f'    {{ 0x{cert_size_val:x}, "{cert_hash_raw}", APK_SIGN_FLAG_TRUSTED, "FinaSU_Matched" }},'
+            f'    {{ 0x{cert_size_val:x}, "{cert_hash_raw}", APK_SIGN_FLAG_TRUSTED, "Engine_Matched" }},'
         )
     for idx, h in enumerate(user_hashes):
         extra_entries.append(
-            f'    {{ 0, "{h}", APK_SIGN_FLAG_TRUSTED, "FinaSU_Extra_{idx}" }},'
+            f'    {{ 0, "{h}", APK_SIGN_FLAG_TRUSTED, "Engine_Extra_{idx}" }},'
         )
-    if extra_entries and "FinaSU_Matched" not in new_body:
+    if extra_entries and "Engine_Matched" not in new_body:
         new_body = new_body.rstrip() + "\n" + "\n".join(extra_entries)
     s = s[:arr_m.start()] + prefix + new_body + suffix + s[arr_m.end():]
 
-# 2. Add hash-only fallback match in check_block() in case APK signature byte length differs
 all_match_hashes = []
 for h in ([cert_hash_raw] + user_hashes + backup_hashes):
     if re.fullmatch(r"[0-9a-f]{64}", h) and h not in all_match_hashes:
@@ -257,7 +286,7 @@ for h in ([cert_hash_raw] + user_hashes + backup_hashes):
 if all_match_hashes and "finasu_matched_sha256_list" not in s:
     arr_str = ",\n    ".join(f'"{h}"' for h in all_match_hashes)
     helper_code = (
-        "/* Matched FinaSU & backup manager SHA-256 list */\n"
+        "/* Matched FinaSU / HyperSU & backup manager SHA-256 list */\n"
         "static const char *const finasu_matched_sha256_list[] = {\n    " + arr_str + "\n};\n\n"
         "static bool finasu_is_matched_hash(const char *sha256_str)\n"
         "{\n"
@@ -306,11 +335,11 @@ patch_finasu_419_compat() {
 
     local MARKER="${KSU_DIR}/.compat419_patched"
     if [ -f "$MARKER" ]; then
-        echo "[*] FinaSU Linux 4.19 compatibility patches already applied, skipping."
+        echo "[*] ${ACTIVE_ENGINE_NAME} Linux 4.19 compatibility patches already applied, skipping."
         return 0
     fi
 
-    echo "[*] Running comprehensive FinaSU Linux 4.19 compatibility patcher..."
+    echo "[*] Running comprehensive ${ACTIVE_ENGINE_NAME} Linux 4.19 compatibility patcher..."
     python3 - << 'PYEOF'
 import glob
 import os
@@ -344,9 +373,6 @@ def insert_after_includes(src, snippet):
     pos = inc_matches[-1].end() if inc_matches else 0
     return src[:pos] + "\n" + snippet + "\n" + src[pos:]
 
-# ------------------------------------------------------------------
-# 1. MODULE_IMPORT_NS (missing on Linux < 5.4)
-# ------------------------------------------------------------------
 has_import_ns = header_contains(glob.glob("include/linux/module*.h"), r"\bMODULE_IMPORT_NS\b")
 if not has_import_ns:
     for fp in iter_ksu_files((".c", ".h")):
@@ -358,9 +384,6 @@ if not has_import_ns:
             write_file(fp, s)
             print(f"  [+] Sanitized MODULE_IMPORT_NS for 4.19 -> {os.path.relpath(fp)}")
 
-# ------------------------------------------------------------------
-# 2. Missing headers on 4.19: <linux/minmax.h>, <uapi/linux/mount.h>, <linux/mmap_lock.h>
-# ------------------------------------------------------------------
 has_minmax_h = os.path.isfile("include/linux/minmax.h")
 has_uapi_mount_h = os.path.isfile("include/uapi/linux/mount.h")
 has_mmap_lock_h = os.path.isfile("include/linux/mmap_lock.h")
@@ -378,10 +401,6 @@ for fp in iter_ksu_files((".c", ".h")):
         write_file(fp, s)
         print(f"  [+] Fixed 4.19 header includes -> {os.path.relpath(fp)}")
 
-# ------------------------------------------------------------------
-# 3. Missing <linux/sched/task.h> & <linux/sched/signal.h>
-#    Fixes put_task_struct, get_task_struct, tasklist_lock, init_task, task_pgrp, task_session
-# ------------------------------------------------------------------
 has_sched_task_h = os.path.isfile("include/linux/sched/task.h")
 has_sched_sig_h = os.path.isfile("include/linux/sched/signal.h")
 
@@ -397,10 +416,6 @@ for fp in iter_ksu_files((".c", ".h")):
         write_file(fp, s)
         print(f"  [+] Added sched headers ({', '.join(adds)}) -> {os.path.relpath(fp)}")
 
-# ------------------------------------------------------------------
-# 4. Missing TWA_RESUME (< 5.9), fallthrough (< 5.4), kfree_sensitive (< 5.9),
-#    close_fd (< 5.11), mmap_read_lock (< 5.8), copy_from_kernel_nofault (< 5.8)
-# ------------------------------------------------------------------
 has_twa_resume = header_contains(["include/linux/task_work.h"], r"\bTWA_RESUME\b")
 has_fallthrough = header_contains(glob.glob("include/linux/compiler*.h"), r"\bfallthrough\b")
 has_kfree_sensitive = header_contains(["include/linux/slab.h"], r"\bkfree_sensitive\b")
@@ -443,9 +458,6 @@ for fp in iter_ksu_files((".c", ".h")):
         write_file(fp, s)
         print(f"  [+] Added 4.19 API compat shims ({len(additions)}) -> {os.path.relpath(fp)}")
 
-# ------------------------------------------------------------------
-# 5. policy/app_profile.c: guard missing seccomp.filter_count (< 5.9)
-# ------------------------------------------------------------------
 has_filter_count = header_contains(["include/linux/seccomp.h"], r"\bfilter_count\b")
 if not has_filter_count:
     for fp in iter_ksu_files((".c",)):
@@ -460,10 +472,6 @@ if not has_filter_count:
             write_file(fp, s)
             print(f"  [+] Guarded seccomp.filter_count for 4.19 -> {os.path.relpath(fp)}")
 
-# ------------------------------------------------------------------
-# 6. infra/file_wrapper.c: guard ONLY functions that CALL ->iopoll( or ->remap_file_range(
-#    and ONLY p->ops.iopoll / p->ops.remap_file_range assignments.
-# ------------------------------------------------------------------
 fw_path = os.path.join(KSU_DIR, "infra", "file_wrapper.c")
 if os.path.isfile(fw_path):
     has_iopoll = header_contains(["include/linux/fs.h"], r"\(\s*\*\s*iopoll\s*\)")
@@ -598,9 +606,6 @@ if os.path.isfile(fw_path):
         write_file(fw_path, s)
         print(f"  [+] Patched infra/file_wrapper.c for 4.19 (missing={missing_ops}, funcs={wrapped_names}, assigns={n_assigns})")
 
-# ------------------------------------------------------------------
-# 7. infra/seccomp_cache.c: safe no-op stub when SECCOMP_ARCH_NATIVE_NR is absent (< 5.11)
-# ------------------------------------------------------------------
 sc_path = os.path.join(KSU_DIR, "infra", "seccomp_cache.c")
 has_seccomp_cache = header_contains(
     ["include/linux/seccomp.h", "arch/arm64/include/asm/seccomp.h", "arch/arm/include/asm/seccomp.h"],
@@ -645,9 +650,6 @@ if os.path.isfile(sc_path) and not has_seccomp_cache:
         write_file(sc_path, "\n".join(stubs))
         print(f"  [+] Replaced infra/seccomp_cache.c with safe 4.19 no-op stub ({', '.join(sorted(seen))})")
 
-# ------------------------------------------------------------------
-# 8. manager/pkg_observer.c: adapt fsnotify_ops.handle_inode_event -> handle_event (< 5.9)
-# ------------------------------------------------------------------
 po_path = os.path.join(KSU_DIR, "manager", "pkg_observer.c")
 has_handle_inode_event = header_contains(["include/linux/fsnotify_backend.h"], r"\(\s*\*\s*handle_inode_event\s*\)")
 if os.path.isfile(po_path) and not has_handle_inode_event:
@@ -692,9 +694,6 @@ static int ksu_handle_event_compat419(struct fsnotify_group *group,
                 write_file(po_path, po_src)
                 print(f"  [+] Adapted manager/pkg_observer.c handle_inode_event -> handle_event (4.19)")
 
-# ------------------------------------------------------------------
-# 9. path_mount() fallback when fs/namespace.c does not define path_mount (< 5.2)
-# ------------------------------------------------------------------
 has_path_mount = header_contains(["fs/namespace.c"], r"\bint\s+path_mount\s*\(")
 if not has_path_mount:
     for fp in iter_ksu_files((".c",)):
@@ -729,17 +728,12 @@ static int path_mount(const char *dev_name, struct path *path,
             s = insert_after_includes(s, helper)
             write_file(fp, s)
             print(f"  [+] Added path_mount 4.19 wrapper -> {os.path.relpath(fp)}")
-else:
-    print("  [*] Kernel tree fs/namespace.c already defines path_mount(); skipping wrapper.")
 
-# ------------------------------------------------------------------
-# 9b. Backport path_umount() into fs/namespace.c (< 5.9)
-# ------------------------------------------------------------------
 has_path_umount = header_contains(["fs/namespace.c"], r"\bint\s+path_umount\s*\(")
 if not has_path_umount and os.path.isfile("fs/namespace.c"):
     ns_src = read_file("fs/namespace.c")
     umount_backport = """
-/* 4.19 compat: backport path_umount() for KernelSU / FinaSU */
+/* 4.19 compat: backport path_umount() for KernelSU / FinaSU / HyperSU */
 static int ksu_can_umount(const struct path *path, int flags)
 {
 \tstruct mount *mnt = real_mount(path->mnt);
@@ -752,7 +746,7 @@ static int ksu_can_umount(const struct path *path, int flags)
 \t\treturn -EINVAL;
 \tif (!check_mnt(mnt))
 \t\treturn -EINVAL;
-\tif (mnt->mnt.mnt_flags & MNT_LOCKED) /* Check optimistically */
+\tif (mnt->mnt.mnt_flags & MNT_LOCKED)
 \t\treturn -EINVAL;
 \tif (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))
 \t\treturn -EPERM;
@@ -769,7 +763,6 @@ int path_umount(struct path *path, int flags)
 \tif (!ret)
 \t\tret = do_umount(mnt, flags);
 
-\t/* we mustn't call path_put() as that would clear mnt_expiry_mark */
 \tdput(path->dentry);
 \tmntput_no_expire(mnt);
 \treturn ret;
@@ -785,14 +778,7 @@ int path_umount(struct path *path, int flags)
         ns_src = ns_src[:anchor.start()] + umount_backport + ns_src[anchor.start():]
         write_file("fs/namespace.c", ns_src)
         print("  [+] Backported path_umount() into fs/namespace.c (4.19)")
-    else:
-        print("  [!] Warning: Could not find ksys_umount/SYSCALL_DEFINE2(umount) in fs/namespace.c")
-else:
-    print("  [*] Kernel tree fs/namespace.c already defines path_umount(); skipping backport.")
 
-# ------------------------------------------------------------------
-# 9c. Backport seccomp_filter_release() into kernel/seccomp.c (< 5.11)
-# ------------------------------------------------------------------
 has_seccomp_release = header_contains(["kernel/seccomp.c"], r"\bseccomp_filter_release\s*\(")
 if not has_seccomp_release and os.path.isfile("kernel/seccomp.c"):
     sec_src = read_file("kernel/seccomp.c")
@@ -813,12 +799,7 @@ void seccomp_filter_release(struct task_struct *tsk)
         sec_src = sec_src.rstrip() + "\n" + sec_shim
         write_file("kernel/seccomp.c", sec_src)
         print("  [+] Backported seccomp_filter_release() into kernel/seccomp.c (4.19)")
-else:
-    print("  [*] Kernel tree kernel/seccomp.c already defines seccomp_filter_release(); skipping backport.")
 
-# ------------------------------------------------------------------
-# 9d. Fallback symbols for fs/read_write.c KSU hook when CONFIG_KSU_SUSFS=n
-# ------------------------------------------------------------------
 rw_path = "fs/read_write.c"
 init_path = os.path.join(KSU_DIR, "core", "init.c")
 if os.path.isfile(rw_path) and os.path.isfile(init_path):
@@ -844,9 +825,6 @@ int __weak ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *c
         write_file(init_path, init_src)
         print("  [+] Added !CONFIG_KSU_SUSFS fallback for fs/read_write.c -> drivers/kernelsu/core/init.c")
 
-# ------------------------------------------------------------------
-# 9e. SUSFS Inline preinit hook-site compat in fs/exec.c (4.19)
-# ------------------------------------------------------------------
 exec_path = "fs/exec.c"
 if os.path.isfile(exec_path):
     ex_src = read_file(exec_path)
@@ -907,18 +885,12 @@ static void __maybe_unused ksu_compat419_exec_hooks(int fd, struct filename *fil
         write_file(exec_path, ex_src)
         print("  [+] Added SUSFS Inline preinit hook sites -> fs/exec.c (4.19)")
 
-# ------------------------------------------------------------------
-# 10. Full Linux 4.19 SELinux Port (selinux/sepolicy.h, selinux/sepolicy.c,
-#     selinux/rules.c, feature/selinux_hide.c)
-# ------------------------------------------------------------------
 has_selinux_policy_struct = header_contains(
     ["security/selinux/include/security.h", "security/selinux/ss/services.h"],
     r"\bstruct\s+selinux_policy\b",
 )
 
 if not has_selinux_policy_struct:
-    print("  [*] Linux 4.19 SELinux architecture detected (no struct selinux_policy); writing native 4.19 SELinux layer...")
-
     sepolicy_h_419 = r"""#ifndef __KSU_H_SEPOLICY
 #define __KSU_H_SEPOLICY
 
@@ -937,7 +909,6 @@ extern struct selinux_policy *backup_sepolicy;
 struct selinux_policy *ksu_dup_sepolicy(struct selinux_policy *old_pol);
 void ksu_destroy_sepolicy(struct selinux_policy *orig);
 
-// Operation on types
 bool ksu_type(struct policydb *db, const char *name, const char *attr);
 bool ksu_attribute(struct policydb *db, const char *name);
 bool ksu_permissive(struct policydb *db, const char *type);
@@ -950,24 +921,20 @@ bool ksu_set_original_types(struct policydb *db, struct policydb *orig_db, u32 p
 bool ksu_advance_original_types(struct policydb *db, struct policydb *old_db, u32 old_policy_generation,
                                 u32 policy_generation);
 
-// Access vector rules
 bool ksu_allow(struct policydb *db, const char *src, const char *tgt, const char *cls, const char *perm);
 bool ksu_deny(struct policydb *db, const char *src, const char *tgt, const char *cls, const char *perm);
 bool ksu_auditallow(struct policydb *db, const char *src, const char *tgt, const char *cls, const char *perm);
 bool ksu_dontaudit(struct policydb *db, const char *src, const char *tgt, const char *cls, const char *perm);
 
-// Extended permissions access vector rules
 bool ksu_allowxperm(struct policydb *db, const char *src, const char *tgt, const char *cls, const char *range);
 bool ksu_auditallowxperm(struct policydb *db, const char *src, const char *tgt, const char *cls, const char *range);
 bool ksu_dontauditxperm(struct policydb *db, const char *src, const char *tgt, const char *cls, const char *range);
 
-// Type rules
 bool ksu_type_transition(struct policydb *db, const char *src, const char *tgt, const char *cls, const char *def,
                          const char *obj);
 bool ksu_type_change(struct policydb *db, const char *src, const char *tgt, const char *cls, const char *def);
 bool ksu_type_member(struct policydb *db, const char *src, const char *tgt, const char *cls, const char *def);
 
-// File system labeling
 bool ksu_genfscon(struct policydb *db, const char *fs_name, const char *path, const char *ctx);
 
 #endif
@@ -990,7 +957,7 @@ bool ksu_genfscon(struct policydb *db, const char *fs_name, const char *path, co
 #include <linux/vmalloc.h>
 
 #include "sepolicy.h"
-#include "klog.h" // IWYU pragma: keep
+#include "klog.h"
 
 #ifdef KSU_SUSFS_HAS_TYPE_REGISTRATION
 extern int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 type, u32 orig_avd_allowed);
@@ -1034,18 +1001,6 @@ static u32 ksu_original_types_generation;
 #define ksu_hashtab_for_each(htab, cur) ksu_hash_for_each((htab)->htable, (htab)->size, cur)
 #define symtab_search(s, name) hashtab_search((s)->table, (void *)(name))
 #define symtab_insert(s, name, datum) hashtab_insert((s)->table, name, datum)
-
-static void *ksu_kvrealloc_copy(const void *p, size_t oldsize, size_t newsize, gfp_t flags)
-{
-    void *newp;
-
-    newp = kvmalloc(newsize, flags);
-    if (!newp)
-        return NULL;
-    if (p && oldsize)
-        memcpy(newp, p, oldsize);
-    return newp;
-}
 
 static struct flex_array *ksu_flex_array_clone_grow(struct flex_array *old_fa, size_t elem_size,
                                                     unsigned int old_elems, unsigned int new_elems)
@@ -1488,7 +1443,6 @@ static bool add_type_rule(struct policydb *db, const char *s, const char *t, con
     return true;
 }
 
-// Linux 4.19 uses legacy struct filename_trans + struct filename_trans_datum
 static bool add_filename_trans(struct policydb *db, const char *s, const char *t, const char *c, const char *d,
                                const char *o)
 {
@@ -1762,7 +1716,6 @@ static bool add_typeattribute(struct policydb *db, const char *type, const char 
     return true;
 }
 
-// Operation on types
 bool ksu_type(struct policydb *db, const char *name, const char *attr)
 {
     return add_type(db, name, false) && add_typeattribute(db, name, attr);
@@ -1841,7 +1794,6 @@ int ksu_type_is_original(struct policydb *db, u32 policy_generation, u32 type_va
     return type_value && type_value <= original_types_limit ? 1 : 0;
 }
 
-// Access vector rules
 bool ksu_allow(struct policydb *db, const char *src, const char *tgt, const char *cls, const char *perm)
 {
     return add_rule(db, src, tgt, cls, perm, AVTAB_ALLOWED, false);
@@ -1862,7 +1814,6 @@ bool ksu_dontaudit(struct policydb *db, const char *src, const char *tgt, const 
     return add_rule(db, src, tgt, cls, perm, AVTAB_AUDITDENY, true);
 }
 
-// Extended permissions access vector rules
 bool ksu_allowxperm(struct policydb *db, const char *src, const char *tgt, const char *cls, const char *range)
 {
     return add_xperm_rule(db, src, tgt, cls, range, AVTAB_XPERMS_ALLOWED, false);
@@ -1878,7 +1829,6 @@ bool ksu_dontauditxperm(struct policydb *db, const char *src, const char *tgt, c
     return add_xperm_rule(db, src, tgt, cls, range, AVTAB_XPERMS_DONTAUDIT, false);
 }
 
-// Type rules
 bool ksu_type_transition(struct policydb *db, const char *src, const char *tgt, const char *cls, const char *def,
                          const char *obj)
 {
@@ -1899,13 +1849,10 @@ bool ksu_type_member(struct policydb *db, const char *src, const char *tgt, cons
     return add_type_rule(db, src, tgt, cls, def, AVTAB_MEMBER);
 }
 
-// File system labeling
 bool ksu_genfscon(struct policydb *db, const char *fs_name, const char *path, const char *ctx)
 {
     return add_genfscon(db, fs_name, path, ctx);
 }
-
-// ======== sepolicy (Linux 4.19 helpers) ========
 
 void ksu_destroy_sepolicy(struct selinux_policy *pol)
 {
@@ -1932,11 +1879,11 @@ struct selinux_policy *ksu_dup_sepolicy(struct selinux_policy *old_pol)
 #include <linux/string.h>
 
 #include "uapi/selinux.h"
-#include "klog.h" // IWYU pragma: keep
+#include "klog.h"
 #include "selinux.h"
 #include "sepolicy.h"
 #include "ss/services.h"
-#include "linux/lsm_audit.h" // IWYU pragma: keep
+#include "linux/lsm_audit.h"
 #include "xfrm.h"
 
 struct selinux_policy *backup_sepolicy = NULL;
@@ -2387,7 +2334,7 @@ out_free:
     selinux_hide_c_419 = r"""#include "selinux_hide.h"
 #include "selinux/sepolicy.h"
 #include "selinux/selinux.h"
-#include "klog.h" // IWYU pragma: keep
+#include "klog.h"
 #include "policy/feature.h"
 #include <linux/init.h>
 #include <linux/jump_label.h>
@@ -2397,7 +2344,6 @@ out_free:
 #include <linux/slab.h>
 #include <linux/types.h>
 
-/* Linux 4.19 SELinux compat stub for selinux_hide feature */
 static DEFINE_MUTEX(selinux_hide_mutex);
 bool ksu_selinux_hide_enabled __read_mostly = false;
 bool ksu_selinux_hide_running __read_mostly = false;
@@ -2483,7 +2429,7 @@ void ksu_selinux_hide_drop_backup_if_unused(void)
         write_file(os.path.join(KSU_DIR, "feature", "selinux_hide.c"), selinux_hide_c_419)
     print("  [+] Ported selinux/{sepolicy.h,sepolicy.c,rules.c} & feature/selinux_hide.c to Linux 4.19!")
 
-print("✅ FinaSU Linux 4.19 compatibility checks complete.")
+print("✅ Linux 4.19 compatibility checks complete.")
 PYEOF
 
     touch "$MARKER"
@@ -2519,26 +2465,35 @@ inject_nomount() {
 
 inject_finasu() {
     if find_ksu_kconfig; then
-        echo "[*] FinaSU source already present (${KSU_KCONFIG}), ensuring base Kconfig entries..."
+        echo "[*] ${ACTIVE_ENGINE_NAME} source already present (${KSU_KCONFIG}), ensuring base Kconfig entries..."
     else
         echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-        echo "⚡ Injecting LyraVoid/FinaSU (${FINASU_REF}) via kernel/setup.sh..."
+        echo "⚡ Injecting ${ACTIVE_ENGINE_NAME} (${ACTIVE_ENGINE_REF}) via kernel/setup.sh..."
         echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-        rm -rf KernelSU FinaSU drivers/kernelsu
+        rm -rf KernelSU FinaSU HyperSU drivers/kernelsu
 
-        if [ -n "${FINASU_REF}" ] && [ "${FINASU_REF}" != "latest" ]; then
-            curl -LSs "${FINASU_SETUP_URL}" | bash -s -- "${FINASU_REF}"
+        if [ -n "${ACTIVE_ENGINE_REF}" ] && [ "${ACTIVE_ENGINE_REF}" != "latest" ]; then
+            curl -LSs "${ACTIVE_SETUP_URL}" | bash -s -- "${ACTIVE_ENGINE_REF}"
         else
-            curl -LSs "${FINASU_SETUP_URL}" | bash -s
+            curl -LSs "${ACTIVE_SETUP_URL}" | bash -s
+        fi
+
+        if [ ! -d "drivers/kernelsu" ]; then
+            for alt_dir in "FinaSU/kernel" "HyperSU/kernel" "KernelSU/kernel"; do
+                if [ -d "$alt_dir" ]; then
+                    ln -sfn "$PWD/$alt_dir" drivers/kernelsu
+                    break
+                fi
+            done
         fi
 
         if ! find_ksu_kconfig; then
-            echo "❌ [ERROR] FinaSU setup.sh finished, but drivers/kernelsu/Kconfig was not found!"
+            echo "❌ [ERROR] ${ACTIVE_ENGINE_NAME} setup.sh finished, but Kconfig was not found!"
             exit 1
         fi
 
-        echo "[+] Detected FinaSU Kconfig: ${KSU_KCONFIG}"
+        echo "[+] Detected ${ACTIVE_ENGINE_NAME} Kconfig: ${KSU_KCONFIG}"
         echo "[*] Available KSU Kconfig symbols:"
         grep -oE '^[[:space:]]*(menu)?config[[:space:]]+KSU[A-Z0-9_]*' "${KSU_KCONFIG}" | awk '{print "    - " $2}' || true
     fi
@@ -2557,7 +2512,7 @@ EOF
 
     patch_finasu_419_compat
     patch_finasu_multi_manager
-    echo "[+] FinaSU source injection completed."
+    echo "[+] ${ACTIVE_ENGINE_NAME} source injection completed."
 }
 
 # ------------------------------------------
@@ -2705,7 +2660,6 @@ rm -rf anykernel_template/.git
 find anykernel_template -type f -name "*.dreamless" -delete
 rm -f anykernel_template/*.dreamless anykernel_template/*.img anykernel_template/*dtb*
 
-
 patch_aosp_dt2w_focaltech() {
     local ts_dir="drivers/input/touchscreen/focaltech_3658u"
     [ -d "$ts_dir" ] || return 0
@@ -2727,7 +2681,6 @@ def sync_status_stmt(m):
         f"}} while (0);"
     )
 
-# 1. Bật FTS_GESTURE_EN mặc định trong header
 cfg_h = os.path.join(ts_dir, "focaltech_config.h")
 if os.path.isfile(cfg_h):
     s = open(cfg_h, "r", encoding="utf-8", errors="ignore").read()
@@ -2736,7 +2689,6 @@ if os.path.isfile(cfg_h):
         open(cfg_h, "w", encoding="utf-8").write(s2)
         print("  [+] Enabled FTS_GESTURE_EN -> 1 in focaltech_config.h")
 
-# 2. Đồng bộ trạng thái khởi tạo, sysfs store và kiểm tra khi suspend trong focaltech_gesture.c
 gest_c = os.path.join(ts_dir, "focaltech_gesture.c")
 if os.path.isfile(gest_c):
     s = open(gest_c, "r", encoding="utf-8", errors="ignore").read()
@@ -2841,7 +2793,6 @@ if os.path.isfile(gest_c):
         open(gest_c, "w", encoding="utf-8").write(s)
         print(f"  [+] Patched focaltech_gesture.c (status_sync={n_gest_status})")
 
-# 3. Kiểm tra chặt điều kiện ở focaltech_core.c & đồng bộ gesture_status
 core_c = os.path.join(ts_dir, "focaltech_core.c")
 if os.path.isfile(core_c):
     s = open(core_c, "r", encoding="utf-8", errors="ignore").read()
@@ -2882,15 +2833,15 @@ build_target_os() {
     if [ "$ROOT_TYPE" == "1" ] || [ "$ROOT_TYPE" == "ksu_susfs" ]; then
         ENABLE_KSU=1
         ENABLE_SUSFS=1
-        ROOT_LABEL="FinaSU + SuSFS ${SUSFS_VER}"
-        ROOT_BANNER="FinaSU + SuSFS ${SUSFS_VER}"
-        ZIP_SUFFIX="v14_FinaSU_SuSFS_${SUSFS_VER}"
+        ROOT_LABEL="${ACTIVE_ENGINE_NAME} + SuSFS ${SUSFS_VER}"
+        ROOT_BANNER="${ACTIVE_ENGINE_NAME} + SuSFS ${SUSFS_VER}"
+        ZIP_SUFFIX="v14_${ACTIVE_ENGINE_NAME}_SuSFS_${SUSFS_VER}"
     elif [ "$ROOT_TYPE" == "2" ] || [ "$ROOT_TYPE" == "ksu_no_susfs" ]; then
         ENABLE_KSU=1
         ENABLE_SUSFS=0
-        ROOT_LABEL="FinaSU (Standard / No SuSFS)"
-        ROOT_BANNER="FinaSU (Clean / No SuSFS)"
-        ZIP_SUFFIX="v14_FinaSU_NoSuSFS"
+        ROOT_LABEL="${ACTIVE_ENGINE_NAME} (Standard / No SuSFS)"
+        ROOT_BANNER="${ACTIVE_ENGINE_NAME} (Clean / No SuSFS)"
+        ZIP_SUFFIX="v14_${ACTIVE_ENGINE_NAME}_NoSuSFS"
     fi
 
     local OUT_DIR="${KERNEL_DIR}/out_${OS}"
@@ -2943,7 +2894,6 @@ build_target_os() {
     echo "[*] Generating Defconfig (${DEFCONFIG}) for ${OS_UPPER}..."
     make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" "${DEFCONFIG}"
 
-    # 1. Baseband-guard & Optional NoMount
     scripts/config --file "${OUT_DIR}/.config" -e BBG
     if [ "${ENABLE_NOMOUNT}" = "1" ] || [ "${ENABLE_NOMOUNT}" = "true" ]; then
         if [ -f "fs/nomount/Kconfig" ]; then
@@ -2954,7 +2904,6 @@ build_target_os() {
         scripts/config --file "${OUT_DIR}/.config" -d NOMOUNT 2>/dev/null || true
     fi
 
-    # 2. Adreno TrustZone GPU Devfreq Governor & Bus Monitor
     scripts/config --file "${OUT_DIR}/.config" \
         -e PM_DEVFREQ \
         -e DEVFREQ_GOV_SIMPLE_ONDEMAND \
@@ -2968,7 +2917,6 @@ build_target_os() {
         -e QCOM_KGSL_IOMMU \
         --set-str QCOM_ADRENO_DEFAULT_GOVERNOR "msm-adreno-tz"
 
-    # 3. ZRAM/swap (ZSTD level 3 if patch was applied)
     if [ "$HAS_ZRAM_ZSTD_PATCH" -eq 1 ]; then
         scripts/config --file "${OUT_DIR}/.config" \
             -e ZRAM \
@@ -2984,7 +2932,6 @@ build_target_os() {
             -d ZRAM_DEF_COMP_842
     fi
 
-    # 4. Stock AstideLabs schedutil + profile layer
     scripts/config --file "${OUT_DIR}/.config" \
         -e CPU_FREQ_GOV_SCHEDUTIL \
         -e CPU_FREQ_GOV_EXTREME_PLUS \
@@ -2993,7 +2940,6 @@ build_target_os() {
         -d CPU_FREQ_DEFAULT_GOV_SCHEDUTIL \
         --set-str CPU_FREQ_DEFAULT_GOV "extreme+"
 
-    # 5. TCP BBR Congestion Control & Lightweight Gaming Tunables
     scripts/config --file "${OUT_DIR}/.config" \
         -e TCP_CONG_BBR \
         -e DEFAULT_BBR \
@@ -3009,7 +2955,6 @@ build_target_os() {
         -d DEBUG_KMEMLEAK \
         -d DEBUG_PREEMPT
 
-    # 6. FinaSU Root Configuration (ksu_susfs vs ksu_no_susfs vs noroot)
     if [ "$ENABLE_KSU" -eq 1 ]; then
         find_ksu_kconfig || true
         patch_finasu_419_compat
@@ -3060,7 +3005,7 @@ build_target_os() {
         fi
 
         if [ "$ENABLE_SUSFS" -eq 1 ]; then
-            echo "[*] Configuring FinaSU + SuSFS (${SUSFS_VER}) for ${OS_UPPER}..."
+            echo "[*] Configuring ${ACTIVE_ENGINE_NAME} + SuSFS (${SUSFS_VER}) for ${OS_UPPER}..."
             cfg_enable_if_exists "${OUT_DIR}/.config" "KSU_SUSFS"
 
             for sus_sym in \
@@ -3080,7 +3025,7 @@ build_target_os() {
                 cfg_enable_if_exists "${OUT_DIR}/.config" "$sus_sym"
             done
         else
-            echo "[*] Configuring FinaSU Standard Clean (No SuSFS) for ${OS_UPPER}..."
+            echo "[*] Configuring ${ACTIVE_ENGINE_NAME} Standard Clean (No SuSFS) for ${OS_UPPER}..."
             cfg_disable_if_exists "${OUT_DIR}/.config" "KSU_SUSFS"
             for sus_sym in \
                 KSU_SUSFS_SUS_PATH \
@@ -3112,14 +3057,13 @@ build_target_os() {
         sed -i '/CONFIG_KSU/d' "${OUT_DIR}/.config" 2>/dev/null || true
     fi
 
-    # 7. Target-Specific Kernel Subsystems & Settings (Keep LOCALVERSION empty -> 4.19.325-perf-g<hash>)
     local LOCALVER=""
     local TITLE
     local ZIP_BASE
 
     if [ "$OS" == "hyperos" ]; then
         echo "[*] Injecting Xiaomi HyperOS / HyperOS 4 Subsystems..."
-        TITLE="BMW Perf [HyperOS | FinaSU] | POCO F4 (munch)"
+        TITLE="BMW Perf [HyperOS | ${ACTIVE_ENGINE_NAME}] | POCO F4 (munch)"
         ZIP_BASE="BMW_Perf_HyperOS"
 
         scripts/config --file "${OUT_DIR}/.config" \
@@ -3159,7 +3103,7 @@ build_target_os() {
     else
         echo "[*] Injecting Clean AOSP Subsystems (Android 16 & 17 Tested & Verified)..."
         patch_aosp_dt2w_focaltech
-        TITLE="BMW Perf [AOSP | FinaSU] | POCO F4 (munch)"
+        TITLE="BMW Perf [AOSP | ${ACTIVE_ENGINE_NAME}] | POCO F4 (munch)"
         ZIP_BASE="BMW_Perf_AOSP"
 
         scripts/config --file "${OUT_DIR}/.config" \
@@ -3198,7 +3142,6 @@ build_target_os() {
             -d SHADOW_CALL_STACK \
             -d LTO_CLANG_THIN -d CFI_CLANG
 
-        # Keep only non-conflicting DT2W / Gesture / Wakeup Kconfig symbols on AOSP (avoid duplicate FocalTech drivers)
         echo "[*] Preserving Touchscreen DT2W / Gesture / Wakeup configs for AOSP (conflict-safe)..."
         TS_DT2W_SYMS=$(grep -rhoE '^[[:space:]]*(menu)?config[[:space:]]+(TOUCHSCREEN|XIAOMI_TOUCH)[A-Z0-9_]*(GESTURE|WAKE|TAP|DT2W|FOD|FEATURE)[A-Z0-9_]*' drivers/input/touchscreen/ 2>/dev/null | grep -vE 'FOCALTECH_3658U|FOCALTECH_TOUCH|FTS_DIRECTORY' | awk '{print $2}' | sort -u || true)
         for ts_sym in $TS_DT2W_SYMS; do
@@ -3263,8 +3206,6 @@ build_target_os() {
         exit 1
     fi
 
-    # 8. Fast-Fail Compile Check for FinaSU FIRST (~25s)
-    #    Uses -k so if any remaining .c file fails, ALL remaining errors are shown in ONE pass!
     if [ "$ENABLE_KSU" -eq 1 ]; then
         echo "[*] Fast-check compiling SELinux headers + fs/namespace.o + fs/read_write.o + kernel/seccomp.o + ALL drivers/kernelsu/ objects first..."
         make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" prepare scripts
@@ -3273,11 +3214,9 @@ build_target_os() {
         echo "✅ [SUCCESS] drivers/kernelsu/ compiled cleanly!"
     fi
 
-    # 9. Compile Master DTB Table & DTBO
     echo "[*] Compiling ${OS_UPPER} Master DTB Table & DTBO Image..."
     make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" dtbs dtbo.img dtb
 
-    # 10. Compile Master Kernel Image
     echo "[*] Compiling ${OS_UPPER} Master Kernel Image (3.19 GHz Peak)..."
     make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" Image
 
@@ -3287,7 +3226,6 @@ build_target_os() {
     fi
     echo "✅ [SUCCESS] ${OS_UPPER} Image compiled successfully ($(du -h "${OUT_DIR}/arch/arm64/boot/Image" | cut -f1))"
 
-    # 11. AnyKernel3 Packaging for Target
     local AK_DIR="${KERNEL_DIR}/anykernel_${OS}"
     rm -rf "${AK_DIR}"
     cp -r anykernel_template "${AK_DIR}"
@@ -3305,7 +3243,7 @@ build_target_os() {
 
     cat > "${AK_DIR}/anykernel.sh" << EOF
 ### AnyKernel3 Ramdisk Mod Script
-## BMW Perf ${OS_UPPER} Kernel for POCO F4 (munch) (FinaSU)
+## BMW Perf ${OS_UPPER} Kernel for POCO F4 (munch) (${ACTIVE_ENGINE_NAME})
 
 properties() { '
 kernel.string=${TITLE}
@@ -3438,7 +3376,7 @@ if [ "$ROOT_MODE" == "noroot" ]; then
         build_target_os "aosp" 0
     fi
 elif [ "$ROOT_MODE" == "ksu_no_susfs" ]; then
-    echo "[*] Executing FinaSU (Standard / No SuSFS) Build..."
+    echo "[*] Executing ${ACTIVE_ENGINE_NAME} (Standard / No SuSFS) Build..."
     inject_finasu
     inject_nomount
     if [ "$TARGET_OS" == "hyperos" ] || [ "$TARGET_OS" == "both" ]; then
@@ -3448,7 +3386,7 @@ elif [ "$ROOT_MODE" == "ksu_no_susfs" ]; then
         build_target_os "aosp" 2
     fi
 elif [ "$ROOT_MODE" == "ksu_susfs" ]; then
-    echo "[*] Executing FinaSU + SuSFS (${SUSFS_VER}) Root Build..."
+    echo "[*] Executing ${ACTIVE_ENGINE_NAME} + SuSFS (${SUSFS_VER}) Root Build..."
     inject_finasu
     inject_nomount
     if [ "$TARGET_OS" == "hyperos" ] || [ "$TARGET_OS" == "both" ]; then
@@ -3459,7 +3397,7 @@ elif [ "$ROOT_MODE" == "ksu_susfs" ]; then
     fi
 elif [ "$ROOT_MODE" == "both" ]; then
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo "🚀 DUAL BUILD REQUESTED: Compiling Pure Clean & FinaSU + SuSFS!"
+    echo "🚀 DUAL BUILD REQUESTED: Compiling Pure Clean & ${ACTIVE_ENGINE_NAME} + SuSFS!"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     sed -i '/CONFIG_KSU/d' "arch/arm64/configs/${DEFCONFIG}" 2>/dev/null || true
     inject_nomount
@@ -3481,8 +3419,8 @@ elif [ "$ROOT_MODE" == "all" ]; then
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo "🚀 COMPLETE SUITE REQUESTED: Compiling ALL 3 Root Variants!"
     echo "   1. Pure Clean Base (No Root)"
-    echo "   2. FinaSU Standard Clean (No SuSFS)"
-    echo "   3. FinaSU + SuSFS (${SUSFS_VER})"
+    echo "   2. ${ACTIVE_ENGINE_NAME} Standard Clean (No SuSFS)"
+    echo "   3. ${ACTIVE_ENGINE_NAME} + SuSFS (${SUSFS_VER})"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     sed -i '/CONFIG_KSU/d' "arch/arm64/configs/${DEFCONFIG}" 2>/dev/null || true
     inject_nomount
@@ -3510,6 +3448,6 @@ fi
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "🎉 ALL v14 COMPLETE BMW PERF (FINASU) BUILDS COMPLETED SUCCESSFULLY!"
+echo "🎉 ALL v14 COMPLETE BMW PERF (${ACTIVE_ENGINE_NAME}) BUILDS COMPLETED SUCCESSFULLY!"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 exit 0

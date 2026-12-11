@@ -1,0 +1,625 @@
+name: "🚀 Build BMW Perf Kernel v14 (FinaSU Fixed + AOSP DT2W Toggle Fix + NoMount) [Parallel Matrix] & Publish Release"
+
+on:
+  workflow_dispatch:
+    inputs:
+      patches_branch:
+        description: 'Branch chứa thư mục patches (Mặc định: bmw_FinaSU)'
+        required: true
+        type: string
+        default: 'bmw_FinaSU'
+      kernel_source:
+        description: 'Nguồn Kernel: aptkernel_susfs240 (SuSFS 2.4.0) | android17-aptusitu | pr74_build125'
+        required: true
+        type: choice
+        default: 'aptkernel_susfs240_stable'
+        options:
+          - 'aptkernel_susfs240_stable'
+          - 'aptkernel_susfs240'
+          - 'android17-aptusitu'
+          - 'pr74_build125'
+      finasu_ref:
+        description: 'Branch / Tag / Commit của LyraVoid/FinaSU (Mặc định: master | VD: v1.8.4)'
+        required: true
+        type: string
+        default: 'master'
+      root_mode:
+        description: 'Root Variant: ksu_susfs (FinaSU + SuSFS) | ksu_no_susfs (FinaSU Clean) | noroot | all | both'
+        required: true
+        type: choice
+        default: 'all'
+        options:
+          - 'ksu_susfs'
+          - 'ksu_no_susfs'
+          - 'noroot'
+          - 'all'
+          - 'both'
+      target_os:
+        description: 'Target OS: both | hyperos | aosp'
+        required: true
+        type: choice
+        default: 'both'
+        options:
+          - 'both'
+          - 'hyperos'
+          - 'aosp'
+      extra_sha256:
+        description: 'Tùy chọn: thêm SHA-256 certificate (64 ký tự hex, cách nhau bởi dấu phẩy/khoảng trắng)'
+        required: false
+        type: string
+        default: ''
+      enable_nomount:
+        description: 'Bật tích hợp maxsteeel/nomount (CONFIG_NOMOUNT=y) để test'
+        required: true
+        type: boolean
+        default: false
+      nomount_ref:
+        description: 'Branch / Tag của maxsteeel/nomount (Mặc định: master)'
+        required: true
+        type: string
+        default: 'master'
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  prepare:
+    name: "🧭 Prepare Parallel Matrix & FinaSU Cert (v14)"
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.build_matrix.outputs.matrix }}
+      release_tag: ${{ steps.build_matrix.outputs.RELEASE_TAG }}
+      variant_tag: ${{ steps.build_matrix.outputs.VARIANT_TAG }}
+      has_susfs: ${{ steps.build_matrix.outputs.HAS_SUSFS }}
+      susfs_ver: ${{ steps.build_matrix.outputs.SUSFS_VER }}
+      patch_branch: ${{ steps.build_matrix.outputs.PATCH_BRANCH }}
+      finasu_ref: ${{ steps.build_matrix.outputs.FINASU_REF }}
+      extra_sha256: ${{ steps.build_matrix.outputs.EXTRA_SHA256 }}
+      enable_nomount: ${{ steps.build_matrix.outputs.ENABLE_NOMOUNT }}
+      nomount_ref: ${{ steps.build_matrix.outputs.NOMOUNT_REF }}
+      finasu_cert_size: ${{ steps.finasu_cert.outputs.CERT_SIZE }}
+      finasu_cert_hash: ${{ steps.finasu_cert.outputs.CERT_HASH }}
+      finasu_apk_name: ${{ steps.finasu_cert.outputs.APK_NAME }}
+      has_matched_apk: ${{ steps.finasu_cert.outputs.HAS_MATCHED_APK }}
+
+    steps:
+      - name: "📦 Checkout patches branch"
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.patches_branch || 'bmw_FinaSU' }}
+
+      - name: "🔑 Fetch Official FinaSU APK & Extract Manager Signature"
+        id: finasu_cert
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FINASU_REF: ${{ inputs.finasu_ref }}
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/finasu_matched_apk"
+          if [ "${{ inputs.root_mode }}" = "noroot" ]; then
+            echo "CERT_SIZE=" >> "$GITHUB_OUTPUT"
+            echo "CERT_HASH=" >> "$GITHUB_OUTPUT"
+            echo "APK_NAME=N/A" >> "$GITHUB_OUTPUT"
+            echo "HAS_MATCHED_APK=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          DATA=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/LyraVoid/FinaSU/releases?per_page=15")
+
+          ASSET_INFO=$(echo "$DATA" | jq -r --arg ref "$FINASU_REF" '
+            (
+              [ .[] | select(.tag_name == $ref) | {
+                  tag: .tag_name,
+                  asset: (
+                    (.assets[]? | select(.name | test("release.*\\.apk$"; "i"))) //
+                    (.assets[]? | select(.name | test("arm64-v8a.*\\.apk$"; "i"))) //
+                    (.assets[]? | select(.name | test("\\.apk$"; "i")))
+                  )
+                }
+              ] | map(select(.asset != null)) | first
+            ) // (
+              [ .[] | {
+                  tag: .tag_name,
+                  asset: (
+                    (.assets[]? | select(.name | test("release.*\\.apk$"; "i"))) //
+                    (.assets[]? | select(.name | test("arm64-v8a.*\\.apk$"; "i"))) //
+                    (.assets[]? | select(.name | test("\\.apk$"; "i")))
+                  )
+                }
+              ] | map(select(.asset != null)) | first
+            ) // empty
+          ')
+
+          APK_URL=$(echo "$ASSET_INFO" | jq -r '.asset.browser_download_url // empty')
+          APK_NAME=$(echo "$ASSET_INFO" | jq -r '.asset.name // empty')
+
+          if [ -z "$APK_URL" ]; then
+            echo "⚠️ Could not fetch FinaSU release APK; will rely on upstream/dynamic manager defaults."
+            echo "CERT_SIZE=" >> "$GITHUB_OUTPUT"
+            echo "CERT_HASH=" >> "$GITHUB_OUTPUT"
+            echo "APK_NAME=NotFound" >> "$GITHUB_OUTPUT"
+            echo "HAS_MATCHED_APK=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          APK_PATH="$GITHUB_WORKSPACE/finasu_matched_apk/Matched_${APK_NAME}"
+          echo "[*] Downloading matched FinaSU APK: $APK_NAME"
+          curl -fLSs -o "$APK_PATH" "$APK_URL"
+
+          python3 - "$APK_PATH" <<'PY' > /tmp/finasu_cert.env
+          import hashlib, struct, subprocess, sys, zipfile
+
+          apk_path = sys.argv[1]
+
+          def extract_v2_v3_cert(path):
+              with open(path, "rb") as f:
+                  data = f.read()
+              eocd_pos = data.rfind(b"PK\x05\x06")
+              if eocd_pos < 0:
+                  return None
+              cd_offset = struct.unpack_from("<I", data, eocd_pos + 16)[0]
+              if cd_offset < 24 or data[cd_offset - 16:cd_offset] != b"APK Sig Block 42":
+                  return None
+              block_size_footer = struct.unpack_from("<Q", data, cd_offset - 24)[0]
+              block_start = cd_offset - block_size_footer - 8
+              if block_start < 0:
+                  return None
+              pos = block_start + 8
+              end = cd_offset - 24
+              while pos + 12 <= end:
+                  pair_len = struct.unpack_from("<Q", data, pos)[0]
+                  pair_id = struct.unpack_from("<I", data, pos + 8)[0]
+                  val_start = pos + 12
+                  val_end = pos + 8 + pair_len
+                  if pair_id in (0x7109871A, 0xF05368C0) and val_end <= end:
+                      val = data[val_start:val_end]
+                      off = 0
+                      _signers_len = struct.unpack_from("<I", val, off)[0]; off += 4
+                      _signer_len = struct.unpack_from("<I", val, off)[0]; off += 4
+                      _signed_data_len = struct.unpack_from("<I", val, off)[0]; off += 4
+                      digests_len = struct.unpack_from("<I", val, off)[0]; off += 4 + digests_len
+                      _certs_len = struct.unpack_from("<I", val, off)[0]; off += 4
+                      cert_len = struct.unpack_from("<I", val, off)[0]; off += 4
+                      return val[off:off + cert_len]
+                  pos = val_end
+              return None
+
+          def extract_v1_cert(path):
+              with zipfile.ZipFile(path, "r") as zf:
+                  for name in zf.namelist():
+                      if name.startswith("META-INF/") and name.upper().endswith((".RSA", ".EC", ".DSA")):
+                          raw = zf.read(name)
+                          pem = subprocess.check_output(
+                              ["openssl", "pkcs7", "-inform", "DER", "-print_certs"],
+                              input=raw
+                          )
+                          return subprocess.check_output(
+                              ["openssl", "x509", "-outform", "DER"],
+                              input=pem
+                          )
+              return None
+
+          cert = extract_v2_v3_cert(apk_path) or extract_v1_cert(apk_path)
+          if cert:
+              cert_size = f"0x{len(cert):x}"
+              cert_hash = hashlib.sha256(cert).hexdigest()
+              print(f"FINASU_CERT_SIZE={cert_size}")
+              print(f"FINASU_CERT_HASH={cert_hash}")
+          else:
+              print("FINASU_CERT_SIZE=")
+              print("FINASU_CERT_HASH=")
+          PY
+
+          source /tmp/finasu_cert.env
+          echo "[+] Extracted FinaSU Manager Certificate:"
+          echo "    APK  : $APK_NAME"
+          echo "    SIZE : ${FINASU_CERT_SIZE:-<none>}"
+          echo "    HASH : ${FINASU_CERT_HASH:-<none>}"
+
+          echo "CERT_SIZE=${FINASU_CERT_SIZE}" >> "$GITHUB_OUTPUT"
+          echo "CERT_HASH=${FINASU_CERT_HASH}" >> "$GITHUB_OUTPUT"
+          echo "APK_NAME=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "HAS_MATCHED_APK=true" >> "$GITHUB_OUTPUT"
+
+      - name: "📦 Upload Matched FinaSU APK Artifact"
+        if: steps.finasu_cert.outputs.HAS_MATCHED_APK == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: finasu_matched_apk
+          path: finasu_matched_apk/*.apk
+          if-no-files-found: warn
+
+      - name: "🧩 Build Parallel Matrix & Detect SuSFS Version"
+        id: build_matrix
+        run: |
+          PATCH_BRANCH="${{ inputs.patches_branch || 'bmw_FinaSU' }}"
+          FINASU_REF="${{ inputs.finasu_ref || 'master' }}"
+          EXTRA_SHA256="${{ inputs.extra_sha256 || '' }}"
+          ENABLE_NOMOUNT="${{ inputs.enable_nomount == true && '1' || '0' }}"
+          NOMOUNT_REF="${{ inputs.nomount_ref || 'master' }}"
+
+          case "${{ inputs.kernel_source }}" in
+            pr74_build125)
+              SUSFS_RAW_URL="https://raw.githubusercontent.com/AstideLabs/android_kernel_xiaomi_sm8250/fcf366797808bcc938a7248cded079cf6ea2e26d/include/linux/susfs.h"
+              ;;
+            android17-aptusitu)
+              SUSFS_RAW_URL="https://raw.githubusercontent.com/AstideLabs/android_kernel_xiaomi_sm8250/android17-aptusitu/include/linux/susfs.h"
+              ;;
+            *)
+              SUSFS_RAW_URL="https://raw.githubusercontent.com/strong568/APTKernel_android_kernel_xiaomi_sm8250/android17-aptusitu-RanggaWbp/include/linux/susfs.h"
+              ;;
+          esac
+
+          SUSFS_VER=$(curl -fsSL "$SUSFS_RAW_URL" 2>/dev/null | grep -oP '#define\s+SUSFS_VERSION\s+"\K[^"]+' | head -n 1 || true)
+          if [ -z "$SUSFS_VER" ] && [ -f "patches/build_kernel_v14_nomount.sh" ]; then
+            SUSFS_VER=$(grep -oP 'SuSFS \Kv[0-9]+\.[0-9]+\.[0-9]+' patches/build_kernel_v14_nomount.sh | head -n 1 || true)
+          fi
+          SUSFS_VER="${SUSFS_VER:-v2.4.0}"
+          case "$SUSFS_VER" in
+            v*) ;;
+            *) SUSFS_VER="v${SUSFS_VER}" ;;
+          esac
+
+          if [[ "${{ inputs.root_mode }}" == "ksu_susfs" || "${{ inputs.root_mode }}" == "both" || "${{ inputs.root_mode }}" == "all" ]]; then
+            HAS_SUSFS="true"
+            VARIANT_TAG="v14_FinaSU_${{ inputs.root_mode }}_SuSFS_${SUSFS_VER}"
+          else
+            HAS_SUSFS="false"
+            VARIANT_TAG="v14_FinaSU_${{ inputs.root_mode }}"
+          fi
+
+          RELEASE_TAG="Kernel_${VARIANT_TAG}_Build_${{ github.run_number }}_${{ github.run_id }}"
+
+          MATRIX_JSON=$(python3 - "${{ inputs.root_mode }}" "${{ inputs.target_os }}" "$SUSFS_VER" <<'PY'
+          import json, sys
+
+          root_in, os_in, susfs_ver = sys.argv[1], sys.argv[2], sys.argv[3]
+
+          root_map = {
+              "noroot": ["noroot"],
+              "ksu_no_susfs": ["ksu_no_susfs"],
+              "ksu_susfs": ["ksu_susfs"],
+              "both": ["noroot", "ksu_susfs"],
+              "all": ["noroot", "ksu_no_susfs", "ksu_susfs"],
+          }
+          os_map = {
+              "hyperos": ["hyperos"],
+              "aosp": ["aosp"],
+              "both": ["hyperos", "aosp"],
+          }
+          root_labels = {
+              "noroot": "NoRoot",
+              "ksu_no_susfs": "FinaSU Clean",
+              "ksu_susfs": f"FinaSU + SuSFS {susfs_ver}",
+          }
+          os_labels = {
+              "hyperos": "HyperOS",
+              "aosp": "AOSP",
+          }
+
+          include = []
+          for r in root_map.get(root_in, ["ksu_susfs"]):
+              for o in os_map.get(os_in, ["both"]):
+                  include.append({
+                      "root_mode": r,
+                      "target_os": o,
+                      "label": f"{os_labels[o]} | {root_labels[r]}",
+                      "artifact_name": f"kernel_{o}_{r}",
+                  })
+
+          print(json.dumps({"include": include}, separators=(",", ":")))
+          PY
+          )
+
+          echo "matrix=$MATRIX_JSON" >> "$GITHUB_OUTPUT"
+          echo "PATCH_BRANCH=$PATCH_BRANCH" >> "$GITHUB_OUTPUT"
+          echo "FINASU_REF=$FINASU_REF" >> "$GITHUB_OUTPUT"
+          echo "EXTRA_SHA256=$EXTRA_SHA256" >> "$GITHUB_OUTPUT"
+          echo "ENABLE_NOMOUNT=$ENABLE_NOMOUNT" >> "$GITHUB_OUTPUT"
+          echo "NOMOUNT_REF=$NOMOUNT_REF" >> "$GITHUB_OUTPUT"
+          echo "SUSFS_VER=$SUSFS_VER" >> "$GITHUB_OUTPUT"
+          echo "HAS_SUSFS=$HAS_SUSFS" >> "$GITHUB_OUTPUT"
+          echo "VARIANT_TAG=$VARIANT_TAG" >> "$GITHUB_OUTPUT"
+          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+  build_kernel:
+    name: "🔨 Build v14 (${{ matrix.label }})"
+    needs: prepare
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+
+    steps:
+      - name: "📦 Checkout config & patches repo"
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.patches_branch || 'bmw_FinaSU' }}
+
+      - name: "🛠️ Install build dependencies"
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev lib32z1-dev liblz4-tool libncurses5-dev libncurses5 libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop openssl pngcrush rsync schedtool squashfs-tools xsltproc zip unzip zlib1g-dev python3 python3-pip jq
+
+      - name: "⚡ Setup ZyC-Clang 16"
+        run: |
+          mkdir -p "$HOME/zyc-clang"
+          curl -L "https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz" -o clang.tar.gz
+          tar -xzf clang.tar.gz -C "$HOME/zyc-clang"
+          rm clang.tar.gz
+
+      - name: "🌐 Clone kernel source"
+        run: |
+          if [ "${{ inputs.kernel_source }}" = "pr74_build125" ]; then
+            mkdir kernel && cd kernel
+            git init
+            git remote add origin https://github.com/AstideLabs/android_kernel_xiaomi_sm8250
+            git fetch --depth=1 origin refs/pull/74/merge
+            git checkout --detach FETCH_HEAD
+            test "$(git rev-parse HEAD)" = "fcf366797808bcc938a7248cded079cf6ea2e26d"
+            cd ..
+          elif [ "${{ inputs.kernel_source }}" = "android17-aptusitu" ]; then
+            git clone --depth=1 -b android17-aptusitu https://github.com/AstideLabs/android_kernel_xiaomi_sm8250 kernel
+          elif [ "${{ inputs.kernel_source }}" = "aptkernel_susfs240" ]; then
+            git clone --depth=1 -b android17-aptusitu-RanggaWbp https://github.com/strong568/APTKernel_android_kernel_xiaomi_sm8250 kernel  
+          else
+            git clone --depth=1 -b android17-aptusitu https://github.com/strong568/APTKernel_android_kernel_xiaomi_sm8250 kernel
+          fi
+
+      - name: "⚙️ Inject Patches & Build Script (v14)"
+        run: |
+          cp patches/* kernel/
+          if [ -f "patches/build_kernel_v14_nomount.sh" ]; then
+            cp -f "patches/build_kernel_v14_nomount.sh" "kernel/build_kernel_v14_nomount.sh"
+          elif [ -f "build_kernel_v14_nomount.sh" ]; then
+            cp -f "build_kernel_v14_nomount.sh" "kernel/build_kernel_v14_nomount.sh"
+          elif [ -f "patches/build_kernel_v14.sh" ]; then
+            cp -f "patches/build_kernel_v14.sh" "kernel/build_kernel_v14_nomount.sh"
+          elif [ -f "patches/build_kernel_v13.sh" ]; then
+            cp -f "patches/build_kernel_v13.sh" "kernel/build_kernel_v14_nomount.sh"
+          fi
+          chmod +x kernel/build_kernel_v14_nomount.sh
+
+      - name: "🏷️ Modify kernel version string (-perf-g<commit>)"
+        run: |
+          cd kernel
+          GIT_HASH=$(git rev-parse --short=12 HEAD)
+          sed -i -E "s|^EXTRAVERSION[[:space:]]*=.*|EXTRAVERSION = -perf-g${GIT_HASH}|" Makefile
+
+          find arch/arm64/configs -maxdepth 1 -type f -name "*defconfig" | while read -r file; do
+            sed -i '/CONFIG_LOCALVERSION_AUTO/d' "$file"
+            echo '# CONFIG_LOCALVERSION_AUTO is not set' >> "$file"
+            sed -i '/CONFIG_LOCALVERSION=/d' "$file"
+            echo 'CONFIG_LOCALVERSION=""' >> "$file"
+          done
+
+          if [ -f "build_kernel_v14_nomount.sh" ]; then
+            sed -i -E 's|^([[:space:]]*)LOCALVER=.*|\1LOCALVER=""|g' build_kernel_v14_nomount.sh
+            sed -i -E 's|--set-str[[:space:]]+LOCALVERSION[[:space:]]+[^[:space:]]+|--set-str LOCALVERSION "" -d LOCALVERSION_AUTO|g' build_kernel_v14_nomount.sh
+          fi
+
+          rm -f localversion*
+          printf '#!/bin/sh\necho ""\n' > scripts/setlocalversion
+          chmod +x scripts/setlocalversion
+
+      - name: "💾 Allocate 10GB Swap Memory"
+        run: |
+          sudo fallocate -l 10G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+
+      - name: "🔨 Compile v14 (${{ matrix.label }})"
+        env:
+          FINASU_REF: ${{ needs.prepare.outputs.finasu_ref }}
+          SUSFS_VER: ${{ needs.prepare.outputs.susfs_ver }}
+          FINASU_CERT_SIZE: ${{ needs.prepare.outputs.finasu_cert_size }}
+          FINASU_CERT_HASH: ${{ needs.prepare.outputs.finasu_cert_hash }}
+          FINASU_EXTRA_SHA256: ${{ needs.prepare.outputs.extra_sha256 }}
+          KSU_PRESET_MANAGER_MASK: "0xff"
+          ENABLE_NOMOUNT: ${{ needs.prepare.outputs.enable_nomount }}
+          NOMOUNT_REF: ${{ needs.prepare.outputs.nomount_ref }}
+        run: |
+          cd kernel
+          ./build_kernel_v14_nomount.sh munch "${{ matrix.root_mode }}" "${{ matrix.target_os }}"
+          ls -lh BMW_Perf*.zip
+
+      - name: "📦 Package Raw Kernel Images for HyperOS 4 (.img / dtb)"
+        if: success() && matrix.target_os == 'hyperos'
+        run: |
+          IMG_DIR="$GITHUB_WORKSPACE/raw_kernel_images_staging"
+          OUT_ZIP_DIR="$GITHUB_WORKSPACE/raw_images"
+          mkdir -p "$IMG_DIR" "$OUT_ZIP_DIR"
+
+          HYPEROS_BOOT="$GITHUB_WORKSPACE/kernel/out_hyperos/arch/arm64/boot"
+          if [ ! -d "$HYPEROS_BOOT" ]; then
+            HYPEROS_BOOT="$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot"
+          fi
+
+          if [ -d "$HYPEROS_BOOT" ] && [ -f "$HYPEROS_BOOT/Image" ]; then
+            cp -f "$HYPEROS_BOOT/Image" "$IMG_DIR/Image"
+            cp -f "$HYPEROS_BOOT/Image" "$IMG_DIR/kernel.img"
+            [ -f "$HYPEROS_BOOT/dtbo.img" ] && cp -f "$HYPEROS_BOOT/dtbo.img" "$IMG_DIR/dtbo.img"
+            if [ -f "$HYPEROS_BOOT/dtb" ]; then
+              cp -f "$HYPEROS_BOOT/dtb" "$IMG_DIR/dtb"
+              cp -f "$HYPEROS_BOOT/dtb" "$IMG_DIR/dtb.img"
+            elif [ -f "$HYPEROS_BOOT/dtb.img" ]; then
+              cp -f "$HYPEROS_BOOT/dtb.img" "$IMG_DIR/dtb.img"
+              cp -f "$HYPEROS_BOOT/dtb.img" "$IMG_DIR/dtb"
+            fi
+            find "$HYPEROS_BOOT" -maxdepth 1 -name "*.img" -exec cp -f {} "$IMG_DIR/" \; 2>/dev/null || true
+
+            case "${{ matrix.root_mode }}" in
+              ksu_susfs)
+                RAW_ZIP_NAME="BMW_Perf_v14_HyperOS4_Raw_Images_FinaSU_SuSFS_${{ needs.prepare.outputs.susfs_ver }}_Build_${{ github.run_number }}.zip"
+                ;;
+              ksu_no_susfs)
+                RAW_ZIP_NAME="BMW_Perf_v14_HyperOS4_Raw_Images_FinaSU_NoSuSFS_Build_${{ github.run_number }}.zip"
+                ;;
+              *)
+                RAW_ZIP_NAME="BMW_Perf_v14_HyperOS4_Raw_Images_NoRoot_Build_${{ github.run_number }}.zip"
+                ;;
+            esac
+
+            (
+              cd "$IMG_DIR"
+              zip -9 -r "$OUT_ZIP_DIR/$RAW_ZIP_NAME" ./*
+            )
+            rm -rf "$IMG_DIR"
+          fi
+
+      - name: "📤 Upload Artifact (${{ matrix.artifact_name }})"
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: |
+            kernel/BMW_Perf*.zip
+            raw_images/*.zip
+          if-no-files-found: error
+
+  fetch_ksu_managers_and_release:
+    name: "📲 Collect Successful Builds & Publish Release (v14)"
+    needs: [prepare, build_kernel]
+    if: ${{ always() && needs.prepare.result == 'success' && !cancelled() }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: "📥 Download All Successful Kernel Artifacts"
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: kernel_*
+          merge-multiple: true
+          path: final_release_assets
+
+      - name: "📥 Download Matched FinaSU APK Artifact"
+        if: needs.prepare.outputs.has_matched_apk == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: finasu_matched_apk
+          path: final_release_assets
+
+      - name: "📋 Verify Successful Builds & Prepare Release Notes"
+        id: check_assets
+        run: |
+          mkdir -p final_release_assets
+          ZIP_LIST=$(find final_release_assets -type f -name "*.zip" | sort || true)
+          ZIP_COUNT=$(echo "$ZIP_LIST" | grep -c '\.zip$' || true)
+
+          if [ "$ZIP_COUNT" -eq 0 ]; then
+            echo "HAS_ANY_ZIP=false" >> "$GITHUB_OUTPUT"
+            echo "HAS_ANY_ASSET=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "HAS_ANY_ZIP=true" >> "$GITHUB_OUTPUT"
+          echo "HAS_ANY_ASSET=true" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### 🏎️ BMW Perf Kernel v14 (FinaSU Fixed + AOSP DT2W Toggle Fix)"
+            echo "- **Device:** POCO F4 (\`munch\`)"
+            echo "- **Kernel Source:** \`${{ inputs.kernel_source }}\`"
+            echo "- **Root Engine:** \`LyraVoid/FinaSU\` (\`${{ needs.prepare.outputs.finasu_ref }}\`)"
+            echo "- **SuSFS Version:** \`${{ needs.prepare.outputs.has_susfs == 'true' && needs.prepare.outputs.susfs_ver || 'N/A (No SuSFS)' }}\`"
+            echo "- **Matched Manager APK:** \`${{ needs.prepare.outputs.finasu_apk_name }}\`"
+            echo ""
+            echo "### ✅ Các gói đã build thành công (${ZIP_COUNT} file ZIP)"
+            echo "$ZIP_LIST" | while read -r zf; do
+              [ -n "$zf" ] && echo "- \`$(basename "$zf")\` ($(du -h "$zf" | cut -f1))"
+            done
+          } > /tmp/release_body.md
+
+          cat /tmp/release_body.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "🔍 Fetch Manager APKs in Parallel"
+        if: steps.check_assets.outputs.HAS_ANY_ASSET == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p final_release_assets
+          REPOS=(
+            "LyraVoid/FinaSU"
+            "re-noroi/KernelSU"
+            "tiann/KernelSU"
+            "KOWX712/KernelSU"
+            "KernelSU-Next/KernelSU-Next"
+            "Baka-SU/BakaSU"
+            "SukiSU-Ultra/SukiSU-Ultra"
+            "5ec1cff/KernelSU"
+          )
+
+          fetch_noroi_action_apk() {
+            local RUN_ID
+            RUN_ID=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/re-noroi/KernelSU/actions/runs?status=completed&conclusion=success&per_page=10" \
+              | jq -r '([ .workflow_runs[] | select(.name | test("build|manager|ci|apk|release"; "i")) | .id ] | first) // .workflow_runs[0].id // empty')
+            [ -z "$RUN_ID" ] && return 0
+
+            local DL_URL
+            DL_URL=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/re-noroi/KernelSU/actions/runs/${RUN_ID}/artifacts" \
+              | jq -r '[ .artifacts[] | select(.name | test("manager|apk|noroi|ksu"; "i")) ] | first | .archive_download_url // empty')
+            [ -z "$DL_URL" ] && return 0
+
+            curl -fLSs -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -o "noroi_art_$$.zip" "$DL_URL" || true
+            if [ -s "noroi_art_$$.zip" ]; then
+              mkdir -p "noroi_art_$$_dir"
+              unzip -q -o "noroi_art_$$.zip" -d "noroi_art_$$_dir/" || true
+              local FOUND_APK
+              FOUND_APK=$(find "noroi_art_$$_dir" -type f -name "*.apk" | grep -iE "arm64-v8a|arm64|release" | head -n 1 || true)
+              [ -z "$FOUND_APK" ] && FOUND_APK=$(find "noroi_art_$$_dir" -type f -name "*.apk" | head -n 1 || true)
+              if [ -n "$FOUND_APK" ]; then
+                cp "$FOUND_APK" "final_release_assets/Action_noroiSU_$(basename "$FOUND_APK")"
+              fi
+              rm -rf "noroi_art_$$.zip" "noroi_art_$$_dir"
+            fi
+          }
+
+          for repo in "${REPOS[@]}"; do
+            (
+              OWNER="${repo%%/*}"
+              DATA=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${repo}/releases")
+              ASSET_INFO=$(echo "$DATA" | jq -r '
+                [ .[] | {
+                    tag: .tag_name,
+                    asset: (
+                      (.assets[]? | select(.name | test("release.*\\.apk$"; "i"))) //
+                      (.assets[]? | select(.name | test("arm64-v8a.*\\.apk$"; "i"))) //
+                      (.assets[]? | select(.name | test("universal.*\\.apk$"; "i"))) //
+                      (.assets[]? | select(.name | test("\\.apk$"; "i")))
+                    )
+                  }
+                ] | map(select(.asset != null)) | first // empty
+              ')
+              APK_URL=$(echo "$ASSET_INFO" | jq -r '.asset.browser_download_url // empty')
+              RAW_FILE_NAME=$(echo "$ASSET_INFO" | jq -r '.asset.name // empty')
+              VERSION_TAG=$(echo "$ASSET_INFO" | jq -r '.tag // empty')
+              if [ -n "$APK_URL" ]; then
+                if [ "$repo" = "re-noroi/KernelSU" ]; then
+                  curl -fLSs -o "final_release_assets/Release_noroiSU_${VERSION_TAG}_${RAW_FILE_NAME}" "$APK_URL" || true
+                else
+                  curl -fLSs -o "final_release_assets/${OWNER}_${VERSION_TAG}_${RAW_FILE_NAME}" "$APK_URL" || true
+                fi
+              fi
+            ) &
+          done
+          fetch_noroi_action_apk &
+          wait
+
+      - name: "🚀 Publish Release"
+        if: steps.check_assets.outputs.HAS_ANY_ASSET == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.release_tag }}
+          name: "🏎️ BMW Perf Kernel v14 (FinaSU Fixed + AOSP DT2W Fix${{ needs.prepare.outputs.enable_nomount == '1' && ' + NoMount' || '' }}) - Build #${{ github.run_number }}"
+          body_path: /tmp/release_body.md
+          files: |
+            final_release_assets/**/*.zip
+            final_release_assets/**/*.apk
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
