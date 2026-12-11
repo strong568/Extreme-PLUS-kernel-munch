@@ -184,7 +184,7 @@ jobs:
           def extract_v2_v3_cert(path):
               with open(path, "rb") as f:
                   data = f.read()
-              eocd_pos = data.rfind(b"PK")
+              eocd_pos = data.rfind(b"PK\\x05\\x06")
               if eocd_pos < 0:
                   return None
               cd_offset = struct.unpack_from("<I", data, eocd_pos + 16)[0]
@@ -440,7 +440,7 @@ jobs:
           done
 
           if [ -f "build_kernel_v15_nomount.sh" ]; then
-            sed -i -E 's|^([[:space:]]*)LOCALVER=.*|LOCALVER=""|g' build_kernel_v15_nomount.sh
+            sed -i -E 's|^([[:space:]]*)LOCALVER=.*|LOCALVER=""|g' build_kernel_v15_nomount.sh
             sed -i -E 's|--set-str[[:space:]]+LOCALVERSION[[:space:]]+[^[:space:]]+|--set-str LOCALVERSION "" -d LOCALVERSION_AUTO|g' build_kernel_v15_nomount.sh
           fi
 
