@@ -305,11 +305,19 @@ def insert_after_includes(src, snippet):
     pos = inc_matches[-1].end() if inc_matches else 0
     return src[:pos] + "\n" + snippet + "\n" + src[pos:]
 
-if not header_contains(glob.glob("include/linux/module*.h"), r"\bMODULE_IMPORT_NS\b"):
-    for fp in iter_ksu_files((".c",)):
+# Handle MODULE_IMPORT_NS(...) cleanly on Linux < 5.4:
+# In Linux 4.19, MODULE_IMPORT_NS(ns) does not exist, and placing a macro
+# after functions/statements or with unquoted identifier args can cause
+# "error: a parameter list without types is only allowed in a function definition".
+# Undef/redefine MODULE_IMPORT_NS(ns) as a safe no-op statement macro at top-level.
+has_import_ns = header_contains(glob.glob("include/linux/module*.h"), r"\bMODULE_IMPORT_NS\b")
+if not has_import_ns:
+    for fp in iter_ksu_files((".c", ".h")):
         s = read_file(fp)
-        if "MODULE_IMPORT_NS" in s and "#ifndef MODULE_IMPORT_NS" not in s:
-            s = insert_after_includes(s, "#ifndef MODULE_IMPORT_NS\n#define MODULE_IMPORT_NS(ns)\n#endif")
+        if "MODULE_IMPORT_NS" in s and "/* v14_419_module_import_ns */" not in s:
+            s = re.sub(r"^\s*MODULE_IMPORT_NS\s*\([^)]*\)\s*;?\s*$", "/* MODULE_IMPORT_NS removed for 4.19 */", s, flags=re.MULTILINE)
+            macro = "/* v14_419_module_import_ns */\n#ifdef MODULE_IMPORT_NS\n#undef MODULE_IMPORT_NS\n#endif\n#define MODULE_IMPORT_NS(ns) do {} while (0)\n"
+            s = macro + s
             write_file(fp, s)
 
 if not os.path.isfile("include/linux/minmax.h"):
