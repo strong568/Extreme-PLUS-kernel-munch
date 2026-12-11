@@ -19,23 +19,17 @@ on:
           - 'android17-aptusitu'
           - 'pr74_build125'
       root_engine:
-        description: 'Root Engine: finasu (LyraVoid/FinaSU) | hypersu (HyperSU-Team/HyperSU)'
+        description: 'Root Engine: finasu (LyraVoid/FinaSU - Hỗ trợ Multi-Manager: FinaSU, HyperSU, BakaSU, SukiSU, KOWSU)'
         required: true
         type: choice
         default: 'finasu'
         options:
           - 'finasu'
-          - 'hypersu'
       finasu_ref:
         description: 'Branch / Tag / Commit của LyraVoid/FinaSU (Mặc định: master | VD: v1.8.4)'
         required: true
         type: string
         default: 'master'
-      hypersu_ref:
-        description: 'Branch / Tag / Commit của HyperSU-Team/HyperSU (Mặc định: main)'
-        required: true
-        type: string
-        default: 'main'
       root_mode:
         description: 'Root Variant: ksu_susfs (Root + SuSFS) | ksu_no_susfs (Root Clean) | noroot | all | both'
         required: true
@@ -110,7 +104,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ROOT_ENGINE: ${{ inputs.root_engine }}
           FINASU_REF: ${{ inputs.finasu_ref }}
-          HYPERSU_REF: ${{ inputs.hypersu_ref }}
+          HYPERSU_REF: 'main'
         run: |
           mkdir -p "$GITHUB_WORKSPACE/finasu_matched_apk"
           HYPERSU_KNOWN_SHA256="aaef52d74182a668b257065f27a53ecb3669047826c5090ed8102af6a7c3bcc4"
@@ -267,7 +261,7 @@ jobs:
           PATCH_BRANCH="${{ inputs.patches_branch || 'bmw_FinaSU' }}"
           ROOT_ENGINE="${{ inputs.root_engine || 'finasu' }}"
           FINASU_REF="${{ inputs.finasu_ref || 'master' }}"
-          HYPERSU_REF="${{ inputs.hypersu_ref || 'main' }}"
+          HYPERSU_REF="main"
           EXTRA_SHA256="${{ inputs.extra_sha256 || '' }}"
           ENABLE_NOMOUNT="${{ inputs.enable_nomount == true && '1' || '0' }}"
           NOMOUNT_REF="${{ inputs.nomount_ref || 'master' }}"
