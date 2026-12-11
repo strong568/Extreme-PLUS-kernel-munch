@@ -1,4 +1,4 @@
-name: "🚀 Build BMW Perf Kernel v15 (FinaSU / HyperSU + AOSP DT2W Toggle Fix + NoMount) [Parallel Matrix] & Publish Release"
+name: "🚀 Build BMW Perf Kernel v15 (FinaSU / BakaSU / KowSU / SukiSU + AOSP DT2W Toggle Fix + NoMount) [Parallel Matrix] & Publish Release"
 
 on:
   workflow_dispatch:
