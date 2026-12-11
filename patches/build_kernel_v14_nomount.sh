@@ -143,9 +143,6 @@ cfg_disable_if_exists() {
     fi
 }
 
-# ------------------------------------------------------------------------------
-# v14 FIX 1: Multi-Manager & FinaSU Signature Compatibility
-# ------------------------------------------------------------------------------
 patch_finasu_multi_manager() {
     local ksu_root=""
     for d in "drivers/kernelsu" "FinaSU/kernel" "KernelSU/kernel"; do
@@ -183,7 +180,6 @@ if not apk_c or not os.path.isfile(apk_c):
 s = open(apk_c, "r", encoding="utf-8", errors="ignore").read()
 orig = s
 
-# 1. Mark all preset entries as trusted
 arr_m = re.search(r"(static\s+(?:const\s+)?apk_sign_key_t\s+apk_sign_keys\[\]\s*=\s*\{)(.*?)(\n\};)", s, re.DOTALL)
 if arr_m:
     prefix, body, suffix = arr_m.group(1), arr_m.group(2), arr_m.group(3)
@@ -195,7 +191,6 @@ if arr_m:
     new_body = entry_rx.sub(rf'\g<1>{trusted_tok}\g<3>', body)
     s = s[:arr_m.start()] + prefix + new_body + suffix + s[arr_m.end():]
 
-# 2. Collect matched APK cert hash + user extra hashes + known KSU/SukiSU/KowSU hashes
 existing_in_file = set(h.lower() for h in re.findall(r'"([0-9a-fA-F]{64})"', s))
 
 combined_extra = " ".join([
@@ -310,11 +305,6 @@ def insert_after_includes(src, snippet):
     pos = inc_matches[-1].end() if inc_matches else 0
     return src[:pos] + "\n" + snippet + "\n" + src[pos:]
 
-# Handle MODULE_IMPORT_NS(...) cleanly on Linux < 5.4:
-# In Linux 4.19, MODULE_IMPORT_NS(ns) does not exist, and placing a macro
-# after functions/statements or with unquoted identifier args can cause
-# "error: a parameter list without types is only allowed in a function definition".
-# Undef/redefine MODULE_IMPORT_NS(ns) as a safe no-op statement macro at top-level.
 has_import_ns = header_contains(glob.glob("include/linux/module*.h"), r"\bMODULE_IMPORT_NS\b")
 if not has_import_ns:
     for fp in iter_ksu_files((".c", ".h")):
@@ -343,7 +333,134 @@ if not os.path.isfile("include/linux/mmap_lock.h"):
         if "<linux/mmap_lock.h>" in s:
             write_file(fp, s.replace("#include <linux/mmap_lock.h>", "#include <linux/mm.h>"))
 
-print("  [+] v14 4.19 base header shims verified.")
+fw_path = os.path.join(KSU_DIR, "infra", "file_wrapper.c")
+if os.path.isfile(fw_path):
+    has_iopoll = header_contains(["include/linux/fs.h"], r"\(\s*\*\s*iopoll\s*\)")
+    has_remap = header_contains(["include/linux/fs.h"], r"\(\s*\*\s*remap_file_range\s*\)")
+    missing_ops = []
+    if not has_iopoll:
+        missing_ops.append("iopoll")
+    if not has_remap:
+        missing_ops.append("remap_file_range")
+
+    if missing_ops:
+        s = read_file(fw_path)
+        if "#include <linux/version.h>" not in s:
+            s = "#include <linux/version.h>\n" + s
+        if not header_contains(["include/linux/fs.h", "include/uapi/linux/fs.h"], r"\bREMAP_FILE_DEDUP\b") and "REMAP_FILE_DEDUP" in s:
+            s = insert_after_includes(s, "#ifndef REMAP_FILE_DEDUP\n#define REMAP_FILE_DEDUP (1U << 0)\n#endif")
+
+        def strip_c_comments_and_strings(src):
+            out = list(src)
+            i, n = 0, len(src)
+            while i < n:
+                if src[i:i+2] == "/*":
+                    j = src.find("*/", i + 2)
+                    j = n if j == -1 else j + 2
+                    for k in range(i, j):
+                        if out[k] != "\n":
+                            out[k] = " "
+                    i = j
+                elif src[i:i+2] == "//":
+                    j = src.find("\n", i + 2)
+                    j = n if j == -1 else j
+                    for k in range(i, j):
+                        if out[k] != "\n":
+                            out[k] = " "
+                    i = j
+                elif src[i] in ('"', "'"):
+                    q = src[i]
+                    out[i] = " "
+                    i += 1
+                    while i < n:
+                        if src[i] == "\\" and i + 1 < n:
+                            out[i] = " "
+                            if out[i+1] != "\n":
+                                out[i+1] = " "
+                            i += 2
+                            continue
+                        ch = src[i]
+                        if ch != "\n":
+                            out[i] = " "
+                        i += 1
+                        if ch == q:
+                            break
+                else:
+                    i += 1
+            return "".join(out)
+
+        def find_matching_brace(clean, open_pos):
+            depth = 0
+            for idx in range(open_pos, len(clean)):
+                if clean[idx] == "{":
+                    depth += 1
+                elif clean[idx] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return idx
+            return -1
+
+        def wrap_top_level_funcs(src, op_names):
+            clean = strip_c_comments_and_strings(src)
+            spans = []
+            i, n = 0, len(clean)
+            depth = 0
+            while i < n:
+                ch = clean[i]
+                if ch == "{":
+                    if depth == 0:
+                        end_brace = find_matching_brace(clean, i)
+                        if end_brace != -1:
+                            body = clean[i:end_brace + 1]
+                            if any(re.search(rf"->\s*{op}\s*\(", body) for op in op_names):
+                                start = i - 1
+                                while start > 0:
+                                    if clean[start] in ("}", ";"):
+                                        start += 1
+                                        break
+                                    if clean[start] == "\n":
+                                        prev_nl = clean.rfind("\n", 0, start)
+                                        prev_line = src[prev_nl + 1:start].lstrip()
+                                        if prev_line.startswith("#"):
+                                            start += 1
+                                            break
+                                    start -= 1
+                                while start < i and src[start] in (" ", "\t", "\r", "\n"):
+                                    start += 1
+                                header = clean[start:i]
+                                if "(" in header and ")" in header and not re.search(r"\b(struct|enum|union)\b\s+\w+\s*$", header.strip()):
+                                    fn_m = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", header)
+                                    fn_name = fn_m.group(1) if fn_m else "unknown"
+                                    if not any(tok in fn_name for tok in ("create", "init", "install", "open")):
+                                        spans.append((start, end_brace + 1))
+                            i = end_brace + 1
+                            continue
+                    depth += 1
+                elif ch == "}":
+                    if depth > 0:
+                        depth -= 1
+                i += 1
+
+            for st, en in reversed(spans):
+                block = src[st:en]
+                src = src[:st] + "#if 0 /* 4.19 compat: missing file_operations member */\n" + block + "\n#endif\n" + src[en:]
+            return src
+
+        def wrap_member_assignments(src, op_names):
+            for op in op_names:
+                pat = re.compile(
+                    rf"(^[ \t]*[A-Za-z0-9_>.-]+(?:\.|->){op}\s*=[^;]*;)",
+                    re.MULTILINE,
+                )
+                src = pat.sub(rf"#if 0 /* 4.19 compat: no .{op} */\n\1\n#endif", src)
+            return src
+
+        s = wrap_top_level_funcs(s, missing_ops)
+        s = wrap_member_assignments(s, missing_ops)
+        write_file(fw_path, s)
+        print(f"  [+] Patched infra/file_wrapper.c for 4.19 (missing={missing_ops})")
+
+print("  [+] v14 4.19 compatibility shims verified.")
 PYEOF
     touch "$MARKER"
 }
@@ -454,9 +571,6 @@ rm -rf anykernel_template/.git
 find anykernel_template -type f -name "*.dreamless" -delete
 rm -f anykernel_template/*.dreamless anykernel_template/*.img anykernel_template/*dtb*
 
-# ------------------------------------------------------------------------------
-# v14 FIX 2: AOSP DT2W Toggle Fix (Respect OFF state & Sync Mode/Status)
-# ------------------------------------------------------------------------------
 patch_aosp_dt2w_focaltech() {
     local ts_dir="drivers/input/touchscreen/focaltech_3658u"
     [ -d "$ts_dir" ] || return 0
@@ -523,7 +637,6 @@ if os.path.isfile(gest_c):
         head, body, tail = m.group(1), m.group(2), m.group(3)
         if "v14_check_mode_before_suspend" in body:
             return head + body + tail
-        # Insert AFTER all top-of-function C89/C90 local variable declarations
         lines = body.splitlines(True)
         insert_idx = 0
         decl_rx = re.compile(
