@@ -56,7 +56,7 @@ on:
         description: 'Bật tích hợp maxsteeel/nomount (CONFIG_NOMOUNT=y)'
         required: true
         type: boolean
-        default: false
+        default: true
       nomount_ref:
         description: 'Branch / Tag của maxsteeel/nomount (Mặc định: master)'
         required: true
