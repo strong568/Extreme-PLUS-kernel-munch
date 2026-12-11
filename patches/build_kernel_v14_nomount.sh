@@ -2710,12 +2710,13 @@ patch_aosp_dt2w_focaltech() {
     local ts_dir="drivers/input/touchscreen/focaltech_3658u"
     [ -d "$ts_dir" ] || return 0
 
-    echo "[*] v14 Complete: Patching FocalTech 3658u DT2W so toggle OFF actually disables DT2W on AOSP (C90-safe)..."
+    echo "[*] v14 Fixed: Patching FocalTech 3658u DT2W for accurate AOSP toggle sync (C90-safe)..."
     python3 - << 'PYEOF'
 import os, re
 
 ts_dir = os.path.realpath("drivers/input/touchscreen/focaltech_3658u")
 
+# 1. Đảm bảo FTS_GESTURE_EN = 1 trong focaltech_config.h
 cfg_h = os.path.join(ts_dir, "focaltech_config.h")
 if os.path.isfile(cfg_h):
     s = open(cfg_h, "r", encoding="utf-8", errors="ignore").read()
@@ -2724,24 +2725,32 @@ if os.path.isfile(cfg_h):
         open(cfg_h, "w", encoding="utf-8").write(s2)
         print("  [+] Enabled FTS_GESTURE_EN -> 1 in focaltech_config.h")
 
+# 2. Đồng bộ trạng thái khởi tạo + sysfs + xiaomi_touch trong focaltech_gesture.c
 gest_c = os.path.join(ts_dir, "focaltech_gesture.c")
 if os.path.isfile(gest_c):
     s = open(gest_c, "r", encoding="utf-8", errors="ignore").read()
     orig = s
 
-    # Sync both gesture_mode and gesture_status bit 0x01 cleanly in fts_gesture_mode_store
+    # 2a. Khởi tạo mặc định BẬT đồng bộ cả 2 cờ khi boot (khớp với công tắc bật mặc định của AOSP)
+    s = re.sub(
+        r"(\bts_data->gesture_mode\s*=\s*)FTS_GESTURE_EN\s*;",
+        r"\1ENABLE;\n\tts_data->gesture_status |= 0x01;",
+        s,
+    )
+
+    # 2b. Đồng bộ trong sysfs fts_gesture_mode_store
     def patch_store(m):
         head, body, tail = m.group(1), m.group(2), m.group(3)
-        if "v14_dt2w_toggle_fix" in body:
+        if "v14_dt2w_sync" in body:
             return head + body + tail
         body = re.sub(
             r"ts_data->gesture_mode\s*=\s*ENABLE\s*;",
-            "/* v14_dt2w_toggle_fix */\n\t\tts_data->gesture_mode = ENABLE;\n\t\tts_data->gesture_status |= 0x01;",
+            "/* v14_dt2w_sync */\n\t\tts_data->gesture_mode = ENABLE;\n\t\tts_data->gesture_status |= 0x01;",
             body,
         )
         body = re.sub(
             r"ts_data->gesture_mode\s*=\s*DISABLE\s*;",
-            "/* v14_dt2w_toggle_fix */\n\t\tts_data->gesture_mode = DISABLE;\n\t\tts_data->gesture_status &= ~0x01;",
+            "/* v14_dt2w_sync */\n\t\tts_data->gesture_mode = DISABLE;\n\t\tts_data->gesture_status &= ~0x01;",
             body,
         )
         return head + body + tail
@@ -2753,25 +2762,23 @@ if os.path.isfile(gest_c):
         flags=re.DOTALL,
     )
 
-    # Sync gesture_mode when IOCTL / xiaomi_touch updates gesture_status
-    def patch_ioctl(m):
-        blk = m.group(0)
-        if "v14_ioctl_toggle_fix" in blk:
-            return blk
-        return re.sub(
-            r"(ts_data->gesture_status\s*=\s*[^;]+;)",
-            r"\1\n\t\t/* v14_ioctl_toggle_fix */\n\t\tts_data->gesture_mode = (ts_data->gesture_status & 0x01) ? ENABLE : DISABLE;",
-            blk,
+    # 2c. Đồng bộ mọi chỗ cập nhật gesture_status (xiaomi_touch HAL / fts_update_gesture_state)
+    def sync_gesture_status_assign(m):
+        stmt = m.group(0)
+        if "v14_status_sync" in stmt:
+            return stmt
+        return (
+            stmt + "\n\t/* v14_status_sync */\n"
+            "\tts_data->gesture_mode = (ts_data->gesture_status & 0x01) ? ENABLE : DISABLE;"
         )
 
     s = re.sub(
-        r"case\s+(?:Touch_Doubletap_Mode|14)\s*:.*?break\s*;",
-        patch_ioctl,
+        r"ts_data->gesture_status\s*(?:\|=|&=|\^=|=)\s*[^;]+;",
+        sync_gesture_status_assign,
         s,
-        flags=re.DOTALL,
     )
 
-    # Guard fts_gesture_suspend AFTER all top-of-function C89/C90 local declarations
+    # 2d. Kiểm tra đồng bộ ngay đầu fts_gesture_suspend (sau khai báo biến C90)
     def patch_gesture_suspend(m):
         head, body, tail = m.group(1), m.group(2), m.group(3)
         if "v14_check_mode_before_suspend" in body:
@@ -2795,7 +2802,7 @@ if os.path.isfile(gest_c):
 
         guard = (
             "\t/* v14_check_mode_before_suspend (C90-safe) */\n"
-            "\tif (!ts_data->gesture_mode || !(ts_data->gesture_status & 0x01)) {\n"
+            "\tif (ts_data->gesture_mode != ENABLE || !(ts_data->gesture_status & 0x01)) {\n"
             "\t\tFTS_DEBUG(\"DT2W disabled by toggle, skip gesture suspend\");\n"
             "\t\treturn 0;\n"
             "\t}\n"
@@ -2812,22 +2819,43 @@ if os.path.isfile(gest_c):
 
     if s != orig:
         open(gest_c, "w", encoding="utf-8").write(s)
-        print("  [+] Patched focaltech_gesture.c: toggle OFF actually clears gesture_mode & skips suspend (C90-safe)")
+        print("  [+] Patched focaltech_gesture.c with bidirectional DT2W state sync")
 
+# 3. Đồng bộ cũng trong focaltech_core.c (nếu xiaomi_touch callback nằm ở core.c)
 core_c = os.path.join(ts_dir, "focaltech_core.c")
 if os.path.isfile(core_c):
     s = open(core_c, "r", encoding="utf-8", errors="ignore").read()
     orig = s
+
+    # Bỏ qua poweroff_on_sleep nhưng bắt buộc cả gesture_mode == ENABLE và bit 0x01
     s = re.sub(
-        r"if\s*\(\s*ts_data->gesture_mode(?:\s*&&\s*!ts_data->poweroff_on_sleep)?\s*\)",
-        "if (ts_data->gesture_mode == ENABLE)",
+        r"if\s*\(\s*ts_data->gesture_mode(?:\s*==\s*ENABLE)?(?:\s*&&\s*!ts_data->poweroff_on_sleep)?\s*\)",
+        "if (ts_data->gesture_mode == ENABLE && (ts_data->gesture_status & 0x01))",
         s,
     )
+
+    # Nếu xiaomi_touch nằm trong focaltech_core.c và cập nhật gesture_status, đồng bộ luôn gesture_mode
+    def sync_core_status(m):
+        stmt = m.group(0)
+        if "v14_core_status_sync" in stmt:
+            return stmt
+        return (
+            stmt + "\n\t/* v14_core_status_sync */\n"
+            "\tts_data->gesture_mode = (ts_data->gesture_status & 0x01) ? ENABLE : DISABLE;"
+        )
+
+    s = re.sub(
+        r"ts_data->gesture_status\s*(?:\|=|&=|\^=|=)\s*[^;]+;",
+        sync_core_status,
+        s,
+    )
+
     if s != orig:
         open(core_c, "w", encoding="utf-8").write(s)
-        print("  [+] Patched focaltech_core.c: suspend checks gesture_mode == ENABLE")
+        print("  [+] Patched focaltech_core.c for consistent DT2W suspend/resume & HAL sync")
 PYEOF
 }
+
 
 # ==============================================================================
 # MODULAR BUILD FUNCTION (HyperOS vs AOSP)
