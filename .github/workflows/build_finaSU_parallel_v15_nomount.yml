@@ -184,7 +184,7 @@ jobs:
           def extract_v2_v3_cert(path):
               with open(path, "rb") as f:
                   data = f.read()
-              eocd_pos = data.rfind(b"PK\\x05\\x06")
+              eocd_pos = data.rfind(b"PK\x05\x06")
               if eocd_pos < 0:
                   return None
               cd_offset = struct.unpack_from("<I", data, eocd_pos + 16)[0]
