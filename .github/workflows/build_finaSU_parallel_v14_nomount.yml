@@ -670,7 +670,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.release_tag }}
-          name: "🏎️ BMW Perf Kernel v14 (${{ needs.prepare.outputs.root_engine == 'hypersu' && 'HyperSU' || 'FinaSU' }} + AOSP DT2W Fix${{ needs.prepare.outputs.enable_nomount == '1' && ' + NoMount' \vert{}\vert{} '' }}) - Build #${{ github.run_number }}"
+          name: "🏎️ BMW Perf Kernel v14 (${{ needs.prepare.outputs.root_engine == 'hypersu' && 'HyperSU' || 'FinaSU' }} + AOSP DT2W Fix${{ needs.prepare.outputs.enable_nomount == '1' && ' + NoMount' ||  '' }}) - Build #${{ github.run_number }}"
           body_path: /tmp/release_body.md
           files: |
             final_release_assets/**/*.zip
