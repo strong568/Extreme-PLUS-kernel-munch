@@ -508,6 +508,145 @@ if os.path.isfile(sc_path) and not has_seccomp_cache:
         write_file(sc_path, "\n".join(stubs))
         print(f"  [+] Stubbed infra/seccomp_cache.c for 4.19 ({', '.join(sorted(seen))})")
 
+
+# ------------------------------------------------------------------
+# Adapt fsnotify_ops.handle_inode_event -> handle_event (< 5.9)
+# ------------------------------------------------------------------
+po_path = os.path.join(KSU_DIR, "manager", "pkg_observer.c")
+has_handle_inode_event = header_contains(["include/linux/fsnotify_backend.h"], r"\(\s*\*\s*handle_inode_event\s*\)")
+if os.path.isfile(po_path) and not has_handle_inode_event:
+    po_src = read_file(po_path)
+    if ".handle_inode_event" in po_src and "ksu_handle_event_compat419" not in po_src and ".handle_event" not in po_src:
+        m = re.search(r"\.handle_inode_event\s*=\s*([A-Za-z0-9_]+)\s*,", po_src)
+        if m:
+            orig_fn = m.group(1)
+            fn_sig = re.search(rf"\b{re.escape(orig_fn)}\s*\(([^)]*)\)", po_src, re.DOTALL)
+            n_params = len([x for x in fn_sig.group(1).split(",") if x.strip()]) if fn_sig else 6
+            has_obj_type_inode = header_contains(["include/linux/fsnotify_backend.h"], r"\bFSNOTIFY_OBJ_TYPE_INODE\b")
+            mark_expr = "iter_info ? iter_info->marks[FSNOTIFY_OBJ_TYPE_INODE] : NULL" if has_obj_type_inode else "NULL"
+            if n_params == 6:
+                call_expr = f"{orig_fn}(mark, mask, (struct inode *)data, inode, file_name ? &fname : NULL, cookie)"
+            else:
+                call_expr = f"{orig_fn}(inode, mask, (struct inode *)data, file_name ? &fname : NULL, cookie)"
+            adapter = f"""
+/* v14 4.19 compat: fsnotify_ops uses handle_event instead of handle_inode_event */
+#include <linux/dcache.h>
+#include <linux/string.h>
+static int ksu_handle_event_compat419(struct fsnotify_group *group,
+				      struct inode *inode, u32 mask,
+				      const void *data, int data_type,
+				      const unsigned char *file_name, u32 cookie,
+				      struct fsnotify_iter_info *iter_info)
+{{
+	struct qstr fname = QSTR_INIT(file_name ? (const char *)file_name : "",
+				      file_name ? strlen((const char *)file_name) : 0);
+	struct fsnotify_mark *mark __maybe_unused = {mark_expr};
+	return {call_expr};
+}}
+"""
+            ops_m = re.search(r"static\s+const\s+struct\s+fsnotify_ops\b", po_src)
+            if ops_m:
+                po_src = po_src[:ops_m.start()] + adapter + "\n" + po_src[ops_m.start():]
+                po_src = re.sub(
+                    r"\.handle_inode_event\s*=\s*" + re.escape(orig_fn) + r"\s*,",
+                    ".handle_event = ksu_handle_event_compat419,",
+                    po_src,
+                    count=1,
+                )
+                write_file(po_path, po_src)
+                print("  [+] Adapted manager/pkg_observer.c handle_inode_event -> handle_event (4.19)")
+
+# ------------------------------------------------------------------
+# Guard seccomp.filter_count (< 5.9)
+# ------------------------------------------------------------------
+if not header_contains(["include/linux/seccomp.h"], r"\bfilter_count\b"):
+    for fp in iter_ksu_files((".c",)):
+        s = read_file(fp)
+        if "seccomp.filter_count" in s and "/* v14 4.19 compat: no seccomp.filter_count */" not in s:
+            s = re.sub(
+                r"(^[ \t]*[^\n]*seccomp\.filter_count[^\n]*$)",
+                r"#if 0 /* v14 4.19 compat: no seccomp.filter_count */\n\1\n#endif",
+                s,
+                flags=re.MULTILINE,
+            )
+            write_file(fp, s)
+            print(f"  [+] Guarded seccomp.filter_count for 4.19 -> {os.path.relpath(fp)}")
+
+# ------------------------------------------------------------------
+# Backport path_umount() into fs/namespace.c (< 5.9)
+# ------------------------------------------------------------------
+if not header_contains(["fs/namespace.c"], r"\bint\s+path_umount\s*\(") and os.path.isfile("fs/namespace.c"):
+    ns_src = read_file("fs/namespace.c")
+    if "ksu_can_umount" not in ns_src:
+        umount_backport = """
+/* v14 4.19 compat: backport path_umount() */
+static int ksu_can_umount(const struct path *path, int flags)
+{
+	struct mount *mnt = real_mount(path->mnt);
+
+	if (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW))
+		return -EINVAL;
+	if (!may_mount())
+		return -EPERM;
+	if (path->dentry != path->mnt->mnt_root)
+		return -EINVAL;
+	if (!check_mnt(mnt))
+		return -EINVAL;
+	if (mnt->mnt.mnt_flags & MNT_LOCKED)
+		return -EINVAL;
+	if (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	return 0;
+}
+
+int path_umount(struct path *path, int flags);
+int path_umount(struct path *path, int flags)
+{
+	struct mount *mnt = real_mount(path->mnt);
+	int ret;
+
+	ret = ksu_can_umount(path, flags);
+	if (!ret)
+		ret = do_umount(mnt, flags);
+
+	dput(path->dentry);
+	mntput_no_expire(mnt);
+	return ret;
+}
+
+"""
+        anchor = re.search(
+            r"^(?:int\s+ksys_umount\s*\([^\n;]*\)\s*\r?\n\{|SYSCALL_DEFINE2\s*\(\s*umount\b)",
+            ns_src,
+            re.MULTILINE,
+        )
+        if anchor:
+            ns_src = ns_src[:anchor.start()] + umount_backport + ns_src[anchor.start():]
+            write_file("fs/namespace.c", ns_src)
+            print("  [+] Backported path_umount() into fs/namespace.c (4.19)")
+
+# ------------------------------------------------------------------
+# Backport seccomp_filter_release() into kernel/seccomp.c (< 5.11)
+# ------------------------------------------------------------------
+if not header_contains(["kernel/seccomp.c"], r"\bseccomp_filter_release\s*\(") and os.path.isfile("kernel/seccomp.c"):
+    sec_src = read_file("kernel/seccomp.c")
+    if "ksu_compat419_seccomp_filter_release" not in sec_src:
+        sec_shim = """
+/* ksu_compat419_seccomp_filter_release: Linux < 5.11 uses put_seccomp_filter */
+void seccomp_filter_release(struct task_struct *tsk);
+void seccomp_filter_release(struct task_struct *tsk)
+{
+	if (!tsk)
+		return;
+	put_seccomp_filter(tsk);
+#ifdef CONFIG_SECCOMP_FILTER
+	tsk->seccomp.filter = NULL;
+#endif
+}
+"""
+        write_file("kernel/seccomp.c", sec_src.rstrip() + "\n" + sec_shim)
+        print("  [+] Backported seccomp_filter_release() into kernel/seccomp.c (4.19)")
+
 print("  [+] v14 4.19 compatibility shims verified.")
 PYEOF
     touch "$MARKER"
@@ -850,6 +989,11 @@ build_target_os() {
     scripts/config --file "${OUT_DIR}/.config" --set-str LOCALVERSION "" -d LOCALVERSION_AUTO
     rm -f "${OUT_DIR}/include/config/kernel.release"
     make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" olddefconfig
+    if [ "$ENABLE_KSU" -eq 1 ]; then
+        echo "[*] Pre-sweep compiling drivers/kernelsu/ (-k) to catch remaining 4.19 errors early..."
+        make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" prepare scripts
+        make -j"${TOTAL_CORES}" -k "${MAKE_OPTS[@]}" drivers/kernelsu/ || true
+    fi
     make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" dtbs dtbo.img dtb Image
 
     local AK_DIR="${KERNEL_DIR}/anykernel_${OS}"
