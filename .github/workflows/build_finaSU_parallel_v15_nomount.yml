@@ -19,7 +19,7 @@ on:
           - 'android17-aptusitu'
           - 'pr74_build125'
       root_engine:
-        description: 'Root Engine: finasu (LyraVoid/FinaSU - Hỗ trợ Multi-Manager: FinaSU, HyperSU, BakaSU, SukiSU, KOWSU)'
+        description: 'Root Engine: finasu (LyraVoid/FinaSU - Hỗ trợ Multi-Manager: FinaSU, BakaSU, SukiSU, KowSU)'
         required: true
         type: choice
         default: 'finasu'
