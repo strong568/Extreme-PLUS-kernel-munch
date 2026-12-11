@@ -2716,6 +2716,17 @@ import os, re
 
 ts_dir = os.path.realpath("drivers/input/touchscreen/focaltech_3658u")
 
+def sync_status_stmt(m):
+    indent, stmt = m.group(1), m.group(2)
+    if "gesture_mode" in stmt:
+        return m.group(0)
+    ptr = stmt.split("->", 1)[0]
+    return (
+        f"{indent}do {{ {stmt} "
+        f"{ptr}->gesture_mode = ({ptr}->gesture_status & 0x01) ? ENABLE : DISABLE; "
+        f"}} while (0);"
+    )
+
 # 1. Đảm bảo FTS_GESTURE_EN = 1 trong focaltech_config.h
 cfg_h = os.path.join(ts_dir, "focaltech_config.h")
 if os.path.isfile(cfg_h):
@@ -2725,31 +2736,48 @@ if os.path.isfile(cfg_h):
         open(cfg_h, "w", encoding="utf-8").write(s2)
         print("  [+] Enabled FTS_GESTURE_EN -> 1 in focaltech_config.h")
 
-# 2. Đồng bộ trạng thái khởi tạo + sysfs + gesture_status trong focaltech_gesture.c
+# 2. Đồng bộ 2 chiều trong focaltech_gesture.c (bọc do { ... } while (0) tránh lỗi braceless if/else)
 gest_c = os.path.join(ts_dir, "focaltech_gesture.c")
 if os.path.isfile(gest_c):
     s = open(gest_c, "r", encoding="utf-8", errors="ignore").read()
     orig = s
 
-    s = re.sub(
-        r"(\bts_data->gesture_mode\s*=\s*)FTS_GESTURE_EN\s*;",
-        r"\1ENABLE;\n\tts_data->gesture_status |= 0x01;",
+    # 2a. Đồng bộ các dòng gán gesture_status có sẵn trước khi chèn code mới
+    s, n_gest_status = re.subn(
+        r"(^[ \t]*)((?:ts_data|fts_data)->gesture_status\s*(?:\|=|&=|\^=|=)\s*[^;\n]+;)",
+        sync_status_stmt,
         s,
+        flags=re.MULTILINE,
     )
 
+    # 2b. Khởi tạo mặc định BẬT đồng bộ cả 2 cờ khi boot
+    def patch_init_mode(m):
+        indent, lhs, ptr = m.group(1), m.group(2), m.group(3)
+        return f"{indent}do {{ {lhs}ENABLE; {ptr}->gesture_status |= 0x01; }} while (0);"
+
+    s = re.sub(
+        r"(^[ \t]*)(((?:ts_data|fts_data))->gesture_mode\s*=\s*)FTS_GESTURE_EN\s*;",
+        patch_init_mode,
+        s,
+        flags=re.MULTILINE,
+    )
+
+    # 2c. Đồng bộ trong sysfs fts_gesture_mode_store
     def patch_store(m):
         head, body, tail = m.group(1), m.group(2), m.group(3)
         if "v14_dt2w_sync" in body:
             return head + body + tail
         body = re.sub(
-            r"ts_data->gesture_mode\s*=\s*ENABLE\s*;",
-            "/* v14_dt2w_sync */\n\t\tts_data->gesture_mode = ENABLE;\n\t\tts_data->gesture_status |= 0x01;",
+            r"(^[ \t]*)((?:ts_data|fts_data))->gesture_mode\s*=\s*ENABLE\s*;",
+            r"\1do { /* v14_dt2w_sync */ \2->gesture_mode = ENABLE; \2->gesture_status |= 0x01; } while (0);",
             body,
+            flags=re.MULTILINE,
         )
         body = re.sub(
-            r"ts_data->gesture_mode\s*=\s*DISABLE\s*;",
-            "/* v14_dt2w_sync */\n\t\tts_data->gesture_mode = DISABLE;\n\t\tts_data->gesture_status &= ~0x01;",
+            r"(^[ \t]*)((?:ts_data|fts_data))->gesture_mode\s*=\s*DISABLE\s*;",
+            r"\1do { /* v14_dt2w_sync */ \2->gesture_mode = DISABLE; \2->gesture_status &= ~0x01; } while (0);",
             body,
+            flags=re.MULTILINE,
         )
         return head + body + tail
 
@@ -2760,25 +2788,13 @@ if os.path.isfile(gest_c):
         flags=re.DOTALL,
     )
 
-    def sync_gesture_status_assign(m):
-        stmt = m.group(0)
-        if "v14_status_sync" in stmt:
-            return stmt
-        return (
-            stmt + "\n\t/* v14_status_sync */\n"
-            "\tts_data->gesture_mode = (ts_data->gesture_status & 0x01) ? ENABLE : DISABLE;"
-        )
-
-    s = re.sub(
-        r"ts_data->gesture_status\s*(?:\|=|&=|\^=|=)\s*[^;]+;",
-        sync_gesture_status_assign,
-        s,
-    )
-
+    # 2d. Guard ngay đầu fts_gesture_suspend (C90-safe, trả -1 để fallback sang tắt nguồn bình thường)
     def patch_gesture_suspend(m):
         head, body, tail = m.group(1), m.group(2), m.group(3)
         if "v14_check_mode_before_suspend" in body:
             return head + body + tail
+        param_m = re.search(r"struct\s+fts_ts_data\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)", head)
+        ptr = param_m.group(1) if param_m else "ts_data"
         lines = body.splitlines(True)
         insert_idx = 0
         decl_rx = re.compile(
@@ -2798,9 +2814,9 @@ if os.path.isfile(gest_c):
 
         guard = (
             "\t/* v14_check_mode_before_suspend (C90-safe) */\n"
-            "\tif (ts_data->gesture_mode != ENABLE || !(ts_data->gesture_status & 0x01)) {\n"
+            f"\tif ({ptr}->gesture_mode != ENABLE || !({ptr}->gesture_status & 0x01)) {{\n"
             "\t\tFTS_DEBUG(\"DT2W disabled by toggle, skip gesture suspend\");\n"
-            "\t\treturn 0;\n"
+            "\t\treturn -1;\n"
             "\t}\n"
         )
         lines.insert(insert_idx, guard)
@@ -2815,71 +2831,32 @@ if os.path.isfile(gest_c):
 
     if s != orig:
         open(gest_c, "w", encoding="utf-8").write(s)
-        print("  [+] Patched focaltech_gesture.c with bidirectional DT2W state sync")
+        print(f"  [+] Patched focaltech_gesture.c (status_sync={n_gest_status})")
 
-# 3. Thay thế chuẩn các biểu thức if (... gesture_mode ...) bằng bộ đếm ngoặc cân bằng
+# 3. focaltech_core.c: chỉ thay đúng cụm poweroff_on_sleep & bọc do { ... } while (0) cho gesture_status
 core_c = os.path.join(ts_dir, "focaltech_core.c")
 if os.path.isfile(core_c):
     s = open(core_c, "r", encoding="utf-8", errors="ignore").read()
     orig = s
 
-    def replace_balanced_gesture_ifs(src):
-        out = []
-        i = 0
-        n = len(src)
-        while i < n:
-            m = re.search(r"\bif\s*\(", src[i:])
-            if not m:
-                out.append(src[i:])
-                break
-            start = i + m.start()
-            open_paren = i + m.end() - 1
-            depth = 0
-            end_paren = -1
-            for j in range(open_paren, n):
-                if src[j] == "(":
-                    depth += 1
-                elif src[j] == ")":
-                    depth -= 1
-                    if depth == 0:
-                        end_paren = j
-                        break
-            if end_paren == -1:
-                out.append(src[i:])
-                break
-            cond_body = src[open_paren + 1:end_paren]
-            if "gesture_mode" in cond_body:
-                out.append(src[i:start])
-                out.append("if (ts_data->gesture_mode == ENABLE && (ts_data->gesture_status & 0x01))")
-                i = end_paren + 1
-            else:
-                out.append(src[i:end_paren + 1])
-                i = end_paren + 1
-        return "".join(out)
-
-    s = replace_balanced_gesture_ifs(s)
-
-    def sync_core_status(m):
-        stmt = m.group(0)
-        if "v14_core_status_sync" in stmt:
-            return stmt
-        return (
-            stmt + "\n\t/* v14_core_status_sync */\n"
-            "\tts_data->gesture_mode = (ts_data->gesture_status & 0x01) ? ENABLE : DISABLE;"
-        )
-
-    s = re.sub(
-        r"ts_data->gesture_status\s*(?:\|=|&=|\^=|=)\s*[^;]+;",
-        sync_core_status,
+    s, n_core_cond = re.subn(
+        r"\b(ts_data|fts_data)->gesture_mode\s*&&\s*!\1->poweroff_on_sleep\b",
+        r"(\1->gesture_mode == ENABLE && (\1->gesture_status & 0x01))",
         s,
+    )
+
+    s, n_core_status = re.subn(
+        r"(^[ \t]*)((?:ts_data|fts_data)->gesture_status\s*(?:\|=|&=|\^=|=)\s*[^;\n]+;)",
+        sync_status_stmt,
+        s,
+        flags=re.MULTILINE,
     )
 
     if s != orig:
         open(core_c, "w", encoding="utf-8").write(s)
-        print("  [+] Patched focaltech_core.c with balanced-parenthesis gesture check & HAL sync")
+        print(f"  [+] Patched focaltech_core.c (poweroff_cond={n_core_cond}, status_sync={n_core_status})")
 PYEOF
 }
-
 
 # ==============================================================================
 # MODULAR BUILD FUNCTION (HyperOS vs AOSP)
