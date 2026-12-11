@@ -460,6 +460,54 @@ if os.path.isfile(fw_path):
         write_file(fw_path, s)
         print(f"  [+] Patched infra/file_wrapper.c for 4.19 (missing={missing_ops})")
 
+
+# ------------------------------------------------------------------
+# Guard seccomp_cache.c when SECCOMP_ARCH_NATIVE_NR is absent (< 5.11)
+# ------------------------------------------------------------------
+sc_path = os.path.join(KSU_DIR, "infra", "seccomp_cache.c")
+has_seccomp_cache = header_contains(
+    ["include/linux/seccomp.h", "arch/arm64/include/asm/seccomp.h", "arch/arm/include/asm/seccomp.h"],
+    r"\bSECCOMP_ARCH_NATIVE_NR\b",
+)
+if os.path.isfile(sc_path) and not has_seccomp_cache:
+    sc_src = read_file(sc_path)
+    if "/* v14_419_seccomp_cache_stub */" not in sc_src:
+        sc_hdr = os.path.join(KSU_DIR, "infra", "seccomp_cache.h")
+        proto_src = read_file(sc_hdr) if os.path.isfile(sc_hdr) else sc_src
+        protos = re.findall(
+            r"^\s*(?:extern\s+)?(void|int|bool|long|ssize_t)\s+(ksu_[A-Za-z0-9_]+)\s*\(([^)]*)\)",
+            proto_src,
+            re.MULTILINE,
+        )
+        seen = set()
+        stubs = [
+            "/* v14_419_seccomp_cache_stub: no SECCOMP_ARCH_NATIVE_NR on Linux < 5.11 */",
+            "#include <linux/version.h>",
+            "#include <linux/seccomp.h>",
+        ]
+        if os.path.isfile(sc_hdr):
+            stubs.append('#include "seccomp_cache.h"')
+        stubs.append("")
+        if not protos:
+            protos = [
+                ("void", "ksu_seccomp_clear_cache", "struct seccomp_filter *filter, int nr"),
+                ("void", "ksu_seccomp_allow_cache", "struct seccomp_filter *filter, int nr"),
+            ]
+        for ret_t, fname, args in protos:
+            if fname in seen:
+                continue
+            seen.add(fname)
+            args_clean = " ".join(args.split())
+            if ret_t == "void":
+                body = ""
+            elif ret_t == "bool":
+                body = "\treturn false;\n"
+            else:
+                body = "\treturn 0;\n"
+            stubs.append(f"{ret_t} {fname}({args_clean})\n{{\n{body}}}\n")
+        write_file(sc_path, "\n".join(stubs))
+        print(f"  [+] Stubbed infra/seccomp_cache.c for 4.19 ({', '.join(sorted(seen))})")
+
 print("  [+] v14 4.19 compatibility shims verified.")
 PYEOF
     touch "$MARKER"
