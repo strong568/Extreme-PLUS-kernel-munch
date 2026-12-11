@@ -445,9 +445,10 @@ jobs:
           fi
 
           rm -f localversion*
-          printf '#!/bin/sh
+          cat <<'EOF' > scripts/setlocalversion
+#!/bin/sh
 echo ""
-' > scripts/setlocalversion
+EOF
           chmod +x scripts/setlocalversion
 
       - name: "💾 Allocate 10GB Swap Memory"
