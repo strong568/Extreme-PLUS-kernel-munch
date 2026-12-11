@@ -12,8 +12,9 @@ on:
         description: 'Nguồn Kernel: aptkernel_susfs240 (SuSFS 2.4.0) | android17-aptusitu | pr74_build125'
         required: true
         type: choice
-        default: 'aptkernel_susfs240'
+        default: 'aptkernel_susfs240_stable'
         options:
+          - 'aptkernel_susfs240_stable'
           - 'aptkernel_susfs240'
           - 'android17-aptusitu'
           - 'pr74_build125'
@@ -360,8 +361,10 @@ jobs:
             cd ..
           elif [ "${{ inputs.kernel_source }}" = "android17-aptusitu" ]; then
             git clone --depth=1 -b android17-aptusitu https://github.com/AstideLabs/android_kernel_xiaomi_sm8250 kernel
+          elif [ "${{ inputs.kernel_source }}" = "aptkernel_susfs240" ]; then
+            git clone --depth=1 -b android17-aptusitu-RanggaWbp https://github.com/strong568/APTKernel_android_kernel_xiaomi_sm8250 kernel  
           else
-            git clone --depth=1 -b android17-aptusitu-RanggaWbp https://github.com/strong568/APTKernel_android_kernel_xiaomi_sm8250 kernel
+            git clone --depth=1 -b android17-aptusitu https://github.com/strong568/APTKernel_android_kernel_xiaomi_sm8250 kernel
           fi
 
       - name: "⚙️ Inject Patches & Build Script (v14)"
