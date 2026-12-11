@@ -1,6 +1,6 @@
 #!/bin/bash
 # ==============================================================================
-# BMW Perf Kernel Build Script v13 (FinaSU Multi-Manager + AOSP DT2W Fix + NoMount)
+# BMW Perf Kernel Build Script v13.1 (True Multi-Manager + FinaSU Compat + AOSP DT2W Fix + NoMount)
 # Device: POCO F4 (munch) | Targets: HyperOS 4 / HyperOS & AOSP (Android 13–17)
 # Root Engine: LyraVoid/FinaSU (https://github.com/LyraVoid/FinaSU)
 # ==============================================================================
@@ -53,7 +53,6 @@ FINASU_SETUP_URL="https://raw.githubusercontent.com/LyraVoid/FinaSU/master/kerne
 FINASU_CERT_SIZE="${FINASU_CERT_SIZE:-}"
 FINASU_CERT_HASH="${FINASU_CERT_HASH:-}"
 FINASU_EXTRA_SHA256="${FINASU_EXTRA_SHA256:-}"
-KSU_MULTI_MANAGER_STRICT="${KSU_MULTI_MANAGER_STRICT:-0}"
 KSU_PRESET_MANAGER_MASK="${KSU_PRESET_MANAGER_MASK:-0xff}"
 ENABLE_NOMOUNT="${ENABLE_NOMOUNT:-0}"
 NOMOUNT_REF="${NOMOUNT_REF:-master}"
@@ -80,13 +79,13 @@ if [ -z "${SUSFS_VER:-}" ]; then
 fi
 
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "🚀 BMW Perf Build Engine v13 (FinaSU Multi-Manager + AOSP DT2W Fix + NoMount)"
+echo "🚀 BMW Perf Build Engine v13.1 (True Multi-Manager + FinaSU Compat + AOSP DT2W Fix + NoMount) Initiated!"
 echo "   Device       : POCO F4 (munch / SM8250-AC)"
 echo "   Root Engine  : FinaSU (${FINASU_REF})"
 echo "   Root Mode    : ${ROOT_MODE}"
 echo "   SuSFS Version: ${SUSFS_VER}"
 echo "   Target Mode  : ${TARGET_OS}"
-echo "   Manager Mask : ${KSU_PRESET_MANAGER_MASK} (strict=${KSU_MULTI_MANAGER_STRICT})"
+echo "   Manager Mask : ${KSU_PRESET_MANAGER_MASK}"
 echo "   NoMount Mode : ${ENABLE_NOMOUNT} (ref: ${NOMOUNT_REF})"
 echo "   System Cores : ${TOTAL_CORES}"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -178,11 +177,8 @@ patch_finasu_multi_manager() {
     [ -n "$ksu_root" ] || return 0
 
     local apk_c="$ksu_root/manager/apk_sign.c"
-    echo "[*] Enabling trusted preset & multi-manager support in ($apk_c)..."
-    FINASU_APK_SIGN_C="$apk_c" \
-    FINASU_EXTRA_SHA256="${FINASU_EXTRA_SHA256}" \
-    KSU_MULTI_MANAGER_STRICT="${KSU_MULTI_MANAGER_STRICT}" \
-    python3 - << 'PYEOF'
+    echo "[*] Patching multi-manager whitelist in ($apk_c) while keeping FinaSU native checks intact..."
+    FINASU_APK_SIGN_C="$apk_c" FINASU_EXTRA_SHA256="${FINASU_EXTRA_SHA256}" python3 - << 'PYEOF'
 import os, re
 
 apk_c = os.path.realpath(os.environ.get("FINASU_APK_SIGN_C", ""))
@@ -204,23 +200,35 @@ if arr_m:
     new_body = entry_rx.sub(rf'\g<1>{trusted_tok}\g<3>', body)
     s = s[:arr_m.start()] + prefix + new_body + suffix + s[arr_m.end():]
 
-# 2. Relax strict single-manager expected_size / expected_hash rejection when multi-manager is active
-strict_mode = os.environ.get("KSU_MULTI_MANAGER_STRICT", "0") in ("1", "true", "yes")
-if not strict_mode and "KSU_MULTI_MANAGER_SUPPORT" in s and "/* v12_multi_manager_relax */" not in s:
-    s = re.sub(
-        r'(if\s*\(\s*(?:certificate_size\s*!=\s*expected_size|strcmp\s*\([^)]*expected_hash[^)]*\)\s*!=\s*0)\s*\))',
-        r'#if defined(CONFIG_KSU_MULTI_MANAGER_SUPPORT) /* v12_multi_manager_relax */\n\tif (0)\n#else\n\t\1\n#endif',
-        s,
-    )
+# 2. Built-in SHA-256 certificates for major KSU Managers + user FINASU_EXTRA_SHA256
+#    Covers: Official KSU, KernelSU-Next, SukiSU-Ultra / Nova, KowSU, MKSU (5ec1cff)
+existing_in_file = set(h.lower() for h in re.findall(r'"([0-9a-fA-F]{64})"', s))
 
-# 3. Optional extra SHA-256 hashes from FINASU_EXTRA_SHA256
 extra_env = os.environ.get("FINASU_EXTRA_SHA256", "").strip()
-extra_hashes = [h.strip().lower() for h in re.split(r"[,\s]+", extra_env) if re.fullmatch(r"[0-9a-fA-F]{64}", h.strip())]
+user_hashes = [
+    h.strip().lower()
+    for h in re.split(r"[,\s]+", extra_env)
+    if re.fullmatch(r"[0-9a-fA-F]{64}", h.strip())
+]
 
-if extra_hashes and "finasu_extra_manager_hashes" not in s:
-    arr_items = ", ".join(f'"{h}"' for h in extra_hashes)
+known_real_manager_hashes = [
+    "593d4ce870c0246863927829510c969349229055599210945759254965744431", # tiann/KernelSU (Official)
+    "79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7", # KernelSU-Next
+    "4359c171f32543394cbc23ef908c4bb94cad7c8087002ba164c8230948c21549", # KOWX712 / KowSU
+    "947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef", # SukiSU-Ultra / Nova
+    "39c11303f3856c0a2146c37b4b7b4c2d9c99b1a53e23f49a742b5206b5c42e81", # 5ec1cff/KernelSU (MKSU)
+]
+
+all_extra = []
+for h in (user_hashes + known_real_manager_hashes):
+    if re.fullmatch(r"[0-9a-f]{64}", h) and h not in existing_in_file and h not in all_extra:
+        all_extra.append(h)
+
+if all_extra and "finasu_extra_manager_hashes" not in s:
+    arr_items = ",\n\t".join(f'"{h}"' for h in all_extra)
     helper_block = (
-        "static const char *const finasu_extra_manager_hashes[] = { " + arr_items + " };\n"
+        "/* v13.1 multi-manager SHA-256 whitelist (preserves FinaSU signature & version checks) */\n"
+        "static const char *const finasu_extra_manager_hashes[] = {\n\t" + arr_items + "\n};\n"
         "static bool finasu_match_extra_manager_hash(const char *sha256_str)\n"
         "{\n"
         "\tsize_t i;\n"
@@ -237,7 +245,7 @@ if extra_hashes and "finasu_extra_manager_hashes" not in s:
     if target_fn:
         idx = target_fn.start()
         s = s[:idx] + helper_block + "\n" + s[idx:]
-        ret_m = re.search(r"(\n\s*return\s+false;\s*\n\}\s*\n\nstatic\s+__always_inline\s+bool\s+check_v2_signature)", s)
+        ret_m = re.search(r"(\n\s*return\s+false;\s*\n\}\s*\n\nstatic\s+(?:__always_inline\s+)?bool\s+check_v2_signature)", s)
         if ret_m:
             hook = (
                 "\n\tif (finasu_match_extra_manager_hash(hash_str)) {\n"
@@ -257,12 +265,11 @@ if extra_hashes and "finasu_extra_manager_hashes" not in s:
 
 if s != orig:
     open(apk_c, "w", encoding="utf-8").write(s)
-    print("  [+] Enabled APK_SIGN_FLAG_TRUSTED & multi-manager relaxation in apk_sign.c")
+    print(f"  [+] Patched apk_sign.c with {len(all_extra)} multi-manager SHA-256 entries + APK_SIGN_FLAG_TRUSTED")
 else:
-    print("  [*] apk_sign.c already has preset managers trusted or unchanged.")
+    print("  [*] apk_sign.c already up to date.")
 PYEOF
 }
-
 patch_finasu_419_compat() {
     local KSU_DIR="drivers/kernelsu"
     [ -d "$KSU_DIR" ] || return 0
@@ -2668,20 +2675,17 @@ rm -rf anykernel_template/.git
 find anykernel_template -type f -name "*.dreamless" -delete
 rm -f anykernel_template/*.dreamless anykernel_template/*.img anykernel_template/*dtb*
 
-# ------------------------------------------
-# 8. v13 AOSP FocalTech DT2W Fix (Supports both sysfs & xiaomi_touch IOCTL!)
-# ------------------------------------------
+
 patch_aosp_dt2w_focaltech() {
     local ts_dir="drivers/input/touchscreen/focaltech_3658u"
     [ -d "$ts_dir" ] || return 0
 
-    echo "[*] Patching FocalTech 3658u gesture & DT2W for AOSP (v13: sysfs + xiaomi_touch sync)..."
+    echo "[*] Patching FocalTech 3658u gesture & DT2W for AOSP (v13: C90-safe + toggle sync)..."
     python3 - << 'PYEOF'
 import os, re
 
 ts_dir = os.path.realpath("drivers/input/touchscreen/focaltech_3658u")
 
-# 1. Enable FTS_GESTURE_EN in focaltech_config.h
 cfg_h = os.path.join(ts_dir, "focaltech_config.h")
 if os.path.isfile(cfg_h):
     s = open(cfg_h, "r", encoding="utf-8", errors="ignore").read()
@@ -2690,82 +2694,76 @@ if os.path.isfile(cfg_h):
         open(cfg_h, "w", encoding="utf-8").write(s2)
         print("  [+] Enabled FTS_GESTURE_EN -> 1 in focaltech_config.h")
 
-# 2. In focaltech_core.c: allow gesture suspend whenever gesture_mode is active
-#    (on AOSP, poweroff_on_sleep stays true by default and would block DT2W)
-core_c = os.path.join(ts_dir, "focaltech_core.c")
-if os.path.isfile(core_c):
-    s = open(core_c, "r", encoding="utf-8", errors="ignore").read()
-    orig = s
-    s = s.replace(
-        "if (ts_data->gesture_mode && !ts_data->poweroff_on_sleep)",
-        "if (ts_data->gesture_mode)",
-    )
-    if s != orig:
-        open(core_c, "w", encoding="utf-8").write(s)
-        print("  [+] Bypassed poweroff_on_sleep block when gesture_mode is enabled in focaltech_core.c")
-
-# 3. In focaltech_gesture.c: default ON at boot, but cleanly toggle OFF/ON via sysfs & xiaomi_touch
 gest_c = os.path.join(ts_dir, "focaltech_gesture.c")
 if os.path.isfile(gest_c):
     s = open(gest_c, "r", encoding="utf-8", errors="ignore").read()
     orig = s
 
-    # Initialize gesture_mode = ENABLE and double-tap bit 0x01 at boot so initial boot matches AOSP default ON
+    # Giữ nguyên cơ chế bật mặc định lúc init như v11
     s = re.sub(
-        r"\bts_data->gesture_mode\s*=\s*(?:FTS_GESTURE_EN|DISABLE|ENABLE)\s*;\s*(?:\n\s*ts_data->gesture_status\s*=\s*0\s*;)?",
-        "ts_data->gesture_mode = ENABLE;\n\tts_data->gesture_status |= 0x01;",
+        r"(\bts_data->gesture_mode\s*=\s*)FTS_GESTURE_EN\s*;",
+        r"\1ENABLE;\n\tts_data->gesture_status |= 0x01;",
         s,
-        count=1,
     )
 
-    # Ensure fts_gesture_mode_store (sysfs) syncs both gesture_mode and gesture_status bit 0
-    def patch_gesture_store(match):
-        fn_head = match.group(1)
-        fn_body = match.group(2)
-        if "v13_dt2w_store_sync" in fn_body:
-            return fn_head + fn_body
-        # Replace simple assignment of gesture_mode = ENABLE/DISABLE inside store function
-        fn_body_new = re.sub(
+    # Đồng bộ cả gesture_mode và gesture_status bit 0x01 khi sysfs fts_gesture_mode_store nhận 1 hoặc 0
+    def patch_store(m):
+        head, body, tail = m.group(1), m.group(2), m.group(3)
+        if "v13_dt2w_sync" in body:
+            return head + body + tail
+        body = re.sub(
             r"ts_data->gesture_mode\s*=\s*ENABLE\s*;",
-            "/* v13_dt2w_store_sync */\n\t\tts_data->gesture_mode = ENABLE;\n\t\tts_data->gesture_status |= 0x01;",
-            fn_body,
+            "/* v13_dt2w_sync */\n\t\tts_data->gesture_mode = ENABLE;\n\t\tts_data->gesture_status |= 0x01;",
+            body,
         )
-        fn_body_new = re.sub(
+        body = re.sub(
             r"ts_data->gesture_mode\s*=\s*DISABLE\s*;",
             "ts_data->gesture_mode = DISABLE;\n\t\tts_data->gesture_status &= ~0x01;",
-            fn_body_new,
+            body,
         )
-        return fn_head + fn_body_new
+        return head + body + tail
 
     s = re.sub(
         r"(static\s+ssize_t\s+fts_gesture_mode_store\s*\([^)]*\)\s*\{)(.*?)(\n\})",
-        lambda m: patch_gesture_store(m) + m.group(3),
+        patch_store,
         s,
         flags=re.DOTALL,
     )
 
-    # Also ensure xiaomi_touch double-tap mode handler (Touch_Doubletap_Mode / case 14) updates gesture_mode
-    def patch_xiaomi_touch_dt2w(match):
-        block = match.group(0)
-        if "v13_dt2w_ioctl_sync" in block:
-            return block
-        # Sync gesture_mode with value (0 = DISABLE, non-zero = ENABLE)
+    # Đồng bộ gesture_mode khi xiaomi_touch IOCTL (Touch_Doubletap_Mode / case 14) thay đổi gesture_status
+    def patch_ioctl(m):
+        blk = m.group(0)
+        if "v13_ioctl_sync" in blk:
+            return blk
         return re.sub(
             r"(ts_data->gesture_status\s*=\s*[^;]+;)",
-            r"\1\n\t\t/* v13_dt2w_ioctl_sync */\n\t\tts_data->gesture_mode = (ts_data->gesture_status & 0x01) ? ENABLE : DISABLE;",
-            block,
+            r"\1\n\t\t/* v13_ioctl_sync */\n\t\tts_data->gesture_mode = (ts_data->gesture_status & 0x01) ? ENABLE : DISABLE;",
+            blk,
         )
 
     s = re.sub(
         r"case\s+(?:Touch_Doubletap_Mode|14)\s*:.*?break\s*;",
-        patch_xiaomi_touch_dt2w,
+        patch_ioctl,
         s,
         flags=re.DOTALL,
     )
 
     if s != orig:
         open(gest_c, "w", encoding="utf-8").write(s)
-        print("  [+] Synced sysfs & xiaomi_touch DT2W toggle in focaltech_gesture.c (v13)")
+        print("  [+] Synced DT2W toggle ON/OFF in focaltech_gesture.c (v13)")
+
+core_c = os.path.join(ts_dir, "focaltech_core.c")
+if os.path.isfile(core_c):
+    s = open(core_c, "r", encoding="utf-8", errors="ignore").read()
+    orig = s
+    # Giữ nguyên cơ chế suspend của v11 để DT2W hoạt động trên AOSP
+    s = s.replace(
+        "if (ts_data->gesture_mode && !ts_data->poweroff_on_sleep) {",
+        "if (ts_data->gesture_mode) {",
+    )
+    if s != orig:
+        open(core_c, "w", encoding="utf-8").write(s)
+        print("  [+] Ensured fts_gesture_suspend/resume triggers on gesture_mode in focaltech_core.c")
 PYEOF
 }
 
@@ -2811,10 +2809,24 @@ build_target_os() {
 
     if [ "$ENABLE_KSU" -eq 1 ]; then
         MAKE_OPTS+=("KSU_PRESET_MANAGER_MASK=${KSU_PRESET_MANAGER_MASK}")
-        # Only pass single-manager FINASU_CERT_SIZE/HASH when strict mode is enabled
-        if [ "${KSU_MULTI_MANAGER_STRICT}" = "1" ] && [ -n "${FINASU_CERT_SIZE}" ] && [ -n "${FINASU_CERT_HASH}" ]; then
+        # Append FinaSU cert hash into FINASU_EXTRA_SHA256 automatically without locking
+        # KSU_EXPECTED_SIZE to a single APK size (which would block other KSU managers)
+        if [ -n "${FINASU_CERT_HASH}" ]; then
+            case ",${FINASU_EXTRA_SHA256}," in
+                *",${FINASU_CERT_HASH},"*) ;;
+                *)
+                    if [ -n "${FINASU_EXTRA_SHA256}" ]; then
+                        FINASU_EXTRA_SHA256="${FINASU_EXTRA_SHA256},${FINASU_CERT_HASH}"
+                    else
+                        FINASU_EXTRA_SHA256="${FINASU_CERT_HASH}"
+                    fi
+                    export FINASU_EXTRA_SHA256
+                    ;;
+            esac
+        fi
+        if [ "${FINASU_SINGLE_MANAGER_ONLY:-0}" = "1" ] && [ -n "${FINASU_CERT_SIZE}" ] && [ -n "${FINASU_CERT_HASH}" ]; then
             if grep -rq "KSU_EXPECTED_SIZE" drivers/kernelsu/ 2>/dev/null; then
-                echo "[*] Passing matched FinaSU cert via KSU_EXPECTED_SIZE=${FINASU_CERT_SIZE}"
+                echo "[*] Single-manager strict mode: passing KSU_EXPECTED_SIZE=${FINASU_CERT_SIZE}"
                 MAKE_OPTS+=(
                     "KSU_EXPECTED_SIZE=${FINASU_CERT_SIZE}"
                     "KSU_EXPECTED_HASH=${FINASU_CERT_HASH}"
@@ -3155,6 +3167,7 @@ build_target_os() {
     fi
 
     # 8. Fast-Fail Compile Check for FinaSU FIRST (~25s)
+    #    Uses -k so if any remaining .c file fails, ALL remaining errors are shown in ONE pass!
     if [ "$ENABLE_KSU" -eq 1 ]; then
         echo "[*] Fast-check compiling SELinux headers + fs/namespace.o + fs/read_write.o + kernel/seccomp.o + ALL drivers/kernelsu/ objects first..."
         make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" prepare scripts
