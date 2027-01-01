@@ -266,7 +266,13 @@ void ksu_add_secondary_manager_appid(uid_t appid)
         }
     }
 }
-static void note_secondary_manager(const char *apk, struct list_head *uid_data, const char *name)
+""",1)
+    old="\t\t\tbool is_manager = is_manager_apk(candidate_path);\n\t\t\tpr_info(\"Found manager base.apk at path: %s, is_manager: %d\\n\", candidate_path, is_manager);\n\n\t\t\t// Only crown if verification passes\n\t\t\tif (unlikely(!is_manager))\n\t\t\t\tgoto skip_iterate;\n\n\t\t\t// Verified manager found, halt outer loop\n\t\t\tstop = 1;\n\t\t\tcrown_manager(candidate_path, uid_data);"
+    must(old in s, "throne scan block not found")
+    new="\t\t\tint mgr_index = ksu_manager_index(candidate_path);\n\t\t\tpr_info(\"Found manager base.apk at path: %s, manager: %s\\n\", candidate_path, ksu_manager_name(mgr_index));\n\t\t\tif (unlikely(mgr_index < 0))\n\t\t\t\tgoto skip_iterate;\n\t\t\tif (mgr_index == 0) {\n\t\t\t\tcrown_manager(candidate_path, uid_data);\n\t\t\t} else {\n\t\t\t\tnote_secondary_manager(candidate_path, uid_data, ksu_manager_name(mgr_index));\n\t\t\t}"
+    s=s.replace(old,new,1)
+    must("};\n\nstatic void crown_manager" in s, "uid_data struct not found")
+    s=s.replace("};\n\nstatic void crown_manager", """};\n\nstatic void note_secondary_manager(const char *apk, struct list_head *uid_data, const char *name)
 {
     char pkg[KSU_MAX_PACKAGE_NAME];
     char dir_path[384];
@@ -285,11 +291,7 @@ static void note_secondary_manager(const char *apk, struct list_head *uid_data, 
             break;
         }
     }
-}""",1)
-    old="\t\t\tbool is_manager = is_manager_apk(candidate_path);\n\t\t\tpr_info(\"Found manager base.apk at path: %s, is_manager: %d\\n\", candidate_path, is_manager);\n\n\t\t\t// Only crown if verification passes\n\t\t\tif (unlikely(!is_manager))\n\t\t\t\tgoto skip_iterate;\n\n\t\t\t// Verified manager found, halt outer loop\n\t\t\tstop = 1;\n\t\t\tcrown_manager(candidate_path, uid_data);"
-    must(old in s, "throne scan block not found")
-    new="\t\t\tint mgr_index = ksu_manager_index(candidate_path);\n\t\t\tpr_info(\"Found manager base.apk at path: %s, manager: %s\\n\", candidate_path, ksu_manager_name(mgr_index));\n\t\t\tif (unlikely(mgr_index < 0))\n\t\t\t\tgoto skip_iterate;\n\t\t\tif (mgr_index == 0) {\n\t\t\t\tcrown_manager(candidate_path, uid_data);\n\t\t\t} else {\n\t\t\t\tnote_secondary_manager(candidate_path, uid_data, ksu_manager_name(mgr_index));\n\t\t\t}"
-    s=s.replace(old,new,1)
+}\n\nstatic void crown_manager""",1)
     s=s.replace('pr_info("manager uid unchanged, skip search!\\n");',
                 'pr_info("manager uid unchanged, rescan for multi-manager\\n"); need_rescan = true;',1)
     wr(p,s); print("  [+] ksunext throne_tracker.c multi-manager")
@@ -662,6 +664,13 @@ static int ksu_handle_event_compat419(struct fsnotify_group *group,
                 )
                 write_file(po_path, po_src)
                 print(f"  [+] Adapted manager/pkg_observer.c handle_inode_event -> handle_event (4.19)")
+
+if os.path.isfile(po_path):
+    po_src = read_file(po_path)
+    if "fsnotify_wait_marks_destroyed()" in po_src and not header_contains(["include/linux/fsnotify_backend.h"], r"fsnotify_wait_marks_destroyed"):
+        po_src = po_src.replace("fsnotify_wait_marks_destroyed();", "/* 4.19 compat: fsnotify_wait_marks_destroyed unavailable, built-in exit path */", 1)
+        write_file(po_path, po_src)
+        print("  [+] Adapted manager/pkg_observer.c fsnotify_wait_marks_destroyed (4.19)")
 
 has_path_mount = header_contains(["fs/namespace.c"], r"\bint\s+path_mount\s*\(")
 if not has_path_mount:
