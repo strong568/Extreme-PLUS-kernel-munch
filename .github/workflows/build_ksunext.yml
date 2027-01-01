@@ -1,4 +1,4 @@
-name: "🚀 Build BMW Perf Kernel KsuNext (KernelSU-Next primary + Multi-Manager) [Parallel Matrix] & Publish Release"
+name: "🚀 Build BMW Perf Kernel KsuNext (KernelSU-Next primary + Multi-Manager + NoMount) [Parallel Matrix] & Publish Release"
 
 on:
   workflow_dispatch:
@@ -43,6 +43,16 @@ on:
           - 'both'
           - 'hyperos'
           - 'aosp'
+      enable_nomount:
+        description: 'Bật tích hợp maxsteeel/nomount (CONFIG_NOMOUNT=y), inject ở yml'
+        required: true
+        type: boolean
+        default: true
+      nomount_ref:
+        description: 'Branch / Tag của maxsteeel/nomount (Mặc định: master)'
+        required: true
+        type: string
+        default: 'master'
 
 permissions:
   contents: write
@@ -60,6 +70,8 @@ jobs:
       susfs_ver: ${{ steps.build_matrix.outputs.SUSFS_VER }}
       patch_branch: ${{ steps.build_matrix.outputs.PATCH_BRANCH }}
       ksunext_ref: ${{ steps.build_matrix.outputs.KSUNEXT_REF }}
+      enable_nomount: ${{ steps.build_matrix.outputs.ENABLE_NOMOUNT }}
+      nomount_ref: ${{ steps.build_matrix.outputs.NOMOUNT_REF }}
 
     steps:
       - name: "📦 Checkout patches branch"
@@ -72,6 +84,8 @@ jobs:
         run: |
           PATCH_BRANCH="${{ inputs.patches_branch || 'bmw_KsuNext' }}"
           KSUNEXT_REF="${{ inputs.ksunext_ref || 'main' }}"
+          ENABLE_NOMOUNT="${{ inputs.enable_nomount == true && '1' || '0' }}"
+          NOMOUNT_REF="${{ inputs.nomount_ref || 'master' }}"
           ENGINE_TAG="KernelSU-Next"
           ENGINE_LABEL="KernelSU-Next"
 
@@ -103,6 +117,10 @@ jobs:
           else
             HAS_SUSFS="false"
             VARIANT_TAG="KsuNext_${ENGINE_TAG}_${{ inputs.root_mode }}"
+          fi
+
+          if [ "$ENABLE_NOMOUNT" = "1" ]; then
+            VARIANT_TAG="${VARIANT_TAG}_NoMount"
           fi
 
           RELEASE_TAG="Kernel_${VARIANT_TAG}_Build_${{ github.run_number }}_${{ github.run_id }}"
@@ -155,6 +173,22 @@ jobs:
           echo "HAS_SUSFS=$HAS_SUSFS" >> "$GITHUB_OUTPUT"
           echo "VARIANT_TAG=$VARIANT_TAG" >> "$GITHUB_OUTPUT"
           echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "ENABLE_NOMOUNT=$ENABLE_NOMOUNT" >> "$GITHUB_OUTPUT"
+          echo "NOMOUNT_REF=$NOMOUNT_REF" >> "$GITHUB_OUTPUT"
+          {
+            echo "## 🧭 Build config summary (KsuNext)"
+            echo "| Mục | Giá trị |"
+            echo "|---|---|"
+            echo "| Workflow branch | \`${{ github.ref_name }}\` |"
+            echo "| Patches branch | \`$PATCH_BRANCH\` |"
+            echo "| Kernel source | \`${{ inputs.kernel_source }}\` |"
+            echo "| KernelSU-Next ref | \`$KSUNEXT_REF\` |"
+            echo "| Root mode | \`${{ inputs.root_mode }}\` |"
+            echo "| Target OS | \`${{ inputs.target_os }}\` |"
+            echo "| SuSFS | \`$SUSFS_VER\` |"
+            echo "| NoMount | \`$([ "$ENABLE_NOMOUNT" = "1" ] && echo "bật (maxsteeel/nomount@$NOMOUNT_REF, inject ở yml)" || echo "tắt")\` |"
+            echo "| Variant tag | \`$VARIANT_TAG\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   build_kernel:
     name: "🔨 Build KsuNext (${{ matrix.label }})"
@@ -200,6 +234,39 @@ jobs:
           else
             git clone --depth=1 -b android17-aptusitu https://github.com/strong568/APTKernel_android_kernel_xiaomi_sm8250 kernel
           fi
+
+      - name: "🌿 Inject NoMount (yml, patches giữ sạch)"
+        if: needs.prepare.outputs.enable_nomount == '1'
+        env:
+          NOMOUNT_REF: ${{ needs.prepare.outputs.nomount_ref }}
+        run: |
+          cd kernel
+          if [ -f "fs/nomount/Kconfig" ]; then
+            echo "[*] NoMount source already present (fs/nomount/Kconfig), ensuring CONFIG_NOMOUNT=y..."
+          else
+            echo "🌿 Injecting maxsteeel/nomount (${NOMOUNT_REF}) via kernel/setup.sh..."
+            rm -rf fs/nomount nomount
+            curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/${NOMOUNT_REF}/kernel/setup.sh" | bash -s -- "${NOMOUNT_REF}"
+            if [ ! -f "fs/nomount/Kconfig" ]; then
+              echo "::error::NoMount setup.sh finished, but fs/nomount/Kconfig was not found!"
+              exit 1
+            fi
+            echo "[+] Detected NoMount Kconfig: fs/nomount/Kconfig"
+          fi
+          DEFCONFIG="arch/arm64/configs/munch_defconfig"
+          if [ ! -f "$DEFCONFIG" ]; then
+            DEFCONFIG=$(find arch/arm64/configs -maxdepth 1 -name "*munch*defconfig" | head -n 1)
+          fi
+          if [ -z "$DEFCONFIG" ] || [ ! -f "$DEFCONFIG" ]; then
+            echo "::error::Không tìm thấy munch defconfig để bật CONFIG_NOMOUNT=y"
+            ls arch/arm64/configs/ | head -n 50
+            exit 1
+          fi
+          if ! grep -q '^CONFIG_NOMOUNT=y' "$DEFCONFIG"; then
+            echo 'CONFIG_NOMOUNT=y' >> "$DEFCONFIG"
+          fi
+          grep '^CONFIG_NOMOUNT=y' "$DEFCONFIG"
+          echo "[+] NoMount source & defconfig entry ready ($DEFCONFIG)."
 
       - name: "⚙️ Inject Patches & Build Script (KsuNext)"
         run: |
@@ -254,15 +321,18 @@ jobs:
           ROOT_ENGINE: ksunext
           KSUNEXT_REF: ${{ needs.prepare.outputs.ksunext_ref }}
           KSU_PRESET_MANAGER_MASK: "0xff"
+          ENABLE_NOMOUNT: ${{ needs.prepare.outputs.enable_nomount }}
+          NOMOUNT_REF: ${{ needs.prepare.outputs.nomount_ref }}
         run: |
           cd kernel
           ./build_kernel.sh munch "${{ matrix.root_mode }}" "${{ matrix.target_os }}"
           ls -lh BMW_Perf*.zip
 
-      - name: "🔍 Check Image KsuNext (KSU managers / SuSFS)"
+      - name: "🔍 Check Image KsuNext (KSU managers / SuSFS / NoMount)"
         if: success()
         env:
           ROOT_MODE: ${{ matrix.root_mode }}
+          ENABLE_NOMOUNT: ${{ needs.prepare.outputs.enable_nomount }}
         run: |
           F=$(find kernel -path '*/arch/arm64/boot/Image' -type f 2>/dev/null | head -n 1)
           if [ -z "$F" ] || [ ! -f "$F" ]; then
@@ -284,17 +354,34 @@ jobs:
             grep -iE "ksu_version|ksu version|kernelsu.*version|kpm.*version|v[0-9]+\.[0-9]+\.[0-9]+.*(@|ksu|suki|next|dirty)|3[0-9]{4}-[0-9a-f]{7}" "$TMP" | grep -v "chksum_offset" | sort -u | head -n 25 || true
             echo "=== 5. Hash chữ ký Manager (SHA-256) ==="
             grep -E "^[0-9a-f]{64}$" "$TMP" | sort -u || true
-            echo "=== 6. IKCONFIG (KSU / KPM / SUSFS) ==="
+            echo "=== 6. IKCONFIG (KSU / KPM / SUSFS / NOMOUNT) ==="
             POS=$(grep -abo "IKCFG_ST" "$F" | head -n1 | cut -d: -f1)
             if [ -n "$POS" ]; then
               tail -c +$((POS+9)) "$F" | zcat 2>/dev/null > "$CFG" || true
               if [ -s "$CFG" ]; then
-                grep -E "^CONFIG_(KSU|KPM)" "$CFG" || true
+                grep -E "^CONFIG_(KSU|KPM|NOMOUNT)" "$CFG" || true
               else
                 echo "Không giải nén được IKCONFIG tại offset $POS"
               fi
             else
               echo "Kernel không nhúng IKCONFIG (CONFIG_IKCONFIG=n)"
+            fi
+            echo "=== 7. NoMount ==="
+            if [ -s "$CFG" ]; then
+              NM_CFG=$(grep -E "^CONFIG_NOMOUNT(=|_)|^# CONFIG_NOMOUNT is not set" "$CFG" || true)
+              if [ -n "$NM_CFG" ]; then
+                echo "[IKCONFIG]"
+                echo "$NM_CFG"
+              else
+                echo "[IKCONFIG] Không thấy cờ CONFIG_NOMOUNT"
+              fi
+            fi
+            NM_STR=$(grep -iE "nomount|nm_version" "$TMP" | sort -u | head -n 20 || true)
+            if [ -n "$NM_STR" ]; then
+              echo "[Strings]"
+              echo "$NM_STR"
+            else
+              echo "[Strings] Không tìm thấy chuỗi NoMount trong Image"
             fi
           } | tee check_image_KsuNext.txt
           {
@@ -303,6 +390,14 @@ jobs:
             cat check_image_KsuNext.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$ENABLE_NOMOUNT" = "1" ]; then
+            if [ -s "$CFG" ] && grep -q "^CONFIG_NOMOUNT=y" "$CFG"; then
+              echo "✅ CONFIG_NOMOUNT=y trong IKCONFIG"
+            else
+              echo "::error::enable_nomount=true nhưng IKCONFIG không có CONFIG_NOMOUNT=y"
+              exit 1
+            fi
+          fi
           if [ "$ROOT_MODE" = "noroot" ]; then
             echo "Variant noroot: bỏ qua gate manager."
             exit 0
@@ -324,7 +419,7 @@ jobs:
             echo "::error::Check Image KsuNext FAILED, thiếu:$MISSING"
             exit 1
           fi
-          echo "✅ Check Image KsuNext PASS: đủ 8 manager + hash KernelSU-Next"
+          echo "✅ Check Image KsuNext PASS: đủ 8 manager + hash KernelSU-Next$([ "$ENABLE_NOMOUNT" = "1" ] && echo " + CONFIG_NOMOUNT=y")"
 
       - name: "📦 Package Raw Kernel Images for HyperOS 4 (.img / dtb)"
         if: success() && matrix.target_os == 'hyperos'
@@ -352,16 +447,17 @@ jobs:
             find "$HYPEROS_BOOT" -maxdepth 1 -name "*.img" -exec cp -f {} "$IMG_DIR/" \; 2>/dev/null || true
 
             ENG_PREFIX="KernelSU-Next"
+            NM_SUFFIX="${{ needs.prepare.outputs.enable_nomount == '1' && '_NoMount' || '' }}"
 
             case "${{ matrix.root_mode }}" in
               ksu_susfs)
-                RAW_ZIP_NAME="BMW_Perf_KsuNext_HyperOS4_Raw_Images_${ENG_PREFIX}_SuSFS_${{ needs.prepare.outputs.susfs_ver }}_Build_${{ github.run_number }}.zip"
+                RAW_ZIP_NAME="BMW_Perf_KsuNext_HyperOS4_Raw_Images_${ENG_PREFIX}_SuSFS_${{ needs.prepare.outputs.susfs_ver }}${NM_SUFFIX}_Build_${{ github.run_number }}.zip"
                 ;;
               ksu_no_susfs)
-                RAW_ZIP_NAME="BMW_Perf_KsuNext_HyperOS4_Raw_Images_${ENG_PREFIX}_NoSuSFS_Build_${{ github.run_number }}.zip"
+                RAW_ZIP_NAME="BMW_Perf_KsuNext_HyperOS4_Raw_Images_${ENG_PREFIX}_NoSuSFS${NM_SUFFIX}_Build_${{ github.run_number }}.zip"
                 ;;
               *)
-                RAW_ZIP_NAME="BMW_Perf_KsuNext_HyperOS4_Raw_Images_NoRoot_Build_${{ github.run_number }}.zip"
+                RAW_ZIP_NAME="BMW_Perf_KsuNext_HyperOS4_Raw_Images_NoRoot${NM_SUFFIX}_Build_${{ github.run_number }}.zip"
                 ;;
             esac
 
@@ -421,6 +517,7 @@ jobs:
             echo "- **Kernel Source:** \`${{ inputs.kernel_source }}\`"
             echo "- **Root Engine:** \`${ENGINE_DISPLAY}\`"
             echo "- **SuSFS Version:** \`${{ needs.prepare.outputs.has_susfs == 'true' && needs.prepare.outputs.susfs_ver || 'N/A (No SuSFS)' }}\`"
+            echo "- **NoMount:** \`${{ needs.prepare.outputs.enable_nomount == '1' && format('bật (maxsteeel/nomount@{0}, inject ở yml, CONFIG_NOMOUNT=y)', needs.prepare.outputs.nomount_ref) || 'tắt' }}\`"
             echo ""
             echo "### ✅ Các gói đã build thành công (${ZIP_COUNT} file ZIP)"
             echo "$ZIP_LIST" | while read -r zf; do
@@ -505,7 +602,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.release_tag }}
-          name: "🏎️ BMW Perf Kernel KsuNext (KernelSU-Next + Multi-Manager) - Build #${{ github.run_number }}"
+          name: "🏎️ BMW Perf Kernel KsuNext (KernelSU-Next + Multi-Manager${{ needs.prepare.outputs.enable_nomount == '1' && ' + NoMount' || '' }}) - Build #${{ github.run_number }}"
           body_path: /tmp/release_body.md
           files: |
             final_release_assets/**/*.zip
