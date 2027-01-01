@@ -379,7 +379,7 @@ jobs:
             echo "=== 2. SuSFS Version ==="
             grep -iE "susfs is initialized|susfs.*version|susfs.*v[0-9]" "$TMP" | sort -u | head -n 10 || true
             echo "=== 3. Tên nhánh KSU / Fork ==="
-            grep -iE "kernelsu-next|ksunext|sukisu|resukisu|rksu|mksu|bakasu|kowsu|noroi|multi_manager|multi-manager" "$TMP" | sort -u | head -n 30 || true
+            grep -iE "kernelsu-next|ksunext|sukisu|resukisu|rksu|mksu|bakasu|kowsu|noroi|finasu|midorisu|multi_manager|multi-manager" "$TMP" | sort -u | head -n 30 || true
             echo "=== 4. Driver / Git Tag & Phiên bản KSU / KPM ==="
             grep -iE "ksu_version|ksu version|kernelsu.*version|kpm.*version|v[0-9]+\.[0-9]+\.[0-9]+.*(@|ksu|suki|next|dirty)|3[0-9]{4}-[0-9a-f]{7}" "$TMP" | grep -v "chksum_offset" | sort -u | head -n 25 || true
             echo "=== 5. Hash chữ ký Manager (SHA-256) ==="
@@ -451,7 +451,7 @@ jobs:
           if [ "$ROOT_MODE" = "noroot" ]; then
             echo "Variant noroot: bỏ qua gate manager."
           else
-          for NAME in KowSU MKSU RKSU ReSukiSU BakaSU Sukisu-nova KernelSU-Next noroiSU; do
+          for NAME in KowSU MKSU RKSU ReSukiSU BakaSU Sukisu-nova KernelSU-Next noroiSU FinaSU MidoriSU; do
             if grep -Fq "$NAME" "$TMP"; then
               echo "✅ $NAME"
             else
@@ -463,12 +463,20 @@ jobs:
             echo "❌ Thiếu hash chữ ký KernelSU-Next trong Image"
             MISSING="$MISSING KernelSU-Next-hash"
           fi
+          if ! grep -Fq "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458" "$TMP"; then
+            echo "❌ Thiếu hash chữ ký FinaSU trong Image"
+            MISSING="$MISSING FinaSU-hash"
+          fi
+          if ! grep -Fq "b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42" "$TMP"; then
+            echo "❌ Thiếu hash chữ ký MidoriSU trong Image"
+            MISSING="$MISSING MidoriSU-hash"
+          fi
           fi
           if [ -n "$FAIL$MISSING" ]; then
             echo "::error::Check Image KsuNext FAILED, thiếu:$FAIL$MISSING"
             exit 1
           fi
-          echo "✅ Check Image KsuNext PASS: đủ 8 manager + hash KernelSU-Next$([ "$ENABLE_NOMOUNT" = "1" ] && echo " + CONFIG_NOMOUNT=y")"
+          echo "✅ Check Image KsuNext PASS: đủ 10 manager + hash KernelSU-Next/FinaSU/MidoriSU$([ "$ENABLE_NOMOUNT" = "1" ] && echo " + CONFIG_NOMOUNT=y")"
 
       - name: "📦 Package Raw Kernel Images for HyperOS 4 (.img / dtb)"
         if: success() && matrix.target_os == 'hyperos'
