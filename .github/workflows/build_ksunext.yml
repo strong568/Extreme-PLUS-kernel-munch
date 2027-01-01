@@ -409,7 +409,7 @@ jobs:
             else
               echo "Không giải nén được IKCONFIG (không offset IKCFG_ST nào cho ra CONFIG_)"
             fi
-            echo "=== 7. NoMount ==="
+            echo "=== 7. NoMount (thông tin, không gate) ==="
             if [ -s "$CFG" ]; then
               NM_CFG=$(grep -E "^CONFIG_NOMOUNT(=|_)|^# CONFIG_NOMOUNT is not set" "$CFG" || true)
               if [ -n "$NM_CFG" ]; then
@@ -433,18 +433,18 @@ jobs:
             cat check_image_KsuNext.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          # Gom mọi gate rồi mới đỏ một lần: run #4 thoát sớm ở NoMount
-          # nên chưa chứng minh được manager. Kèm .config thật để phân
-          # biệt IKCONFIG extraction lỗi với config bị olddefconfig rớt.
-          echo "--- .config thật (out*/.config) ---"
+          # NoMount KHÔNG còn là gate: IKCONFIG trích ra không ổn định
+          # qua #4/#7 (thiếu CONFIG_NOMOUNT dù .config thật có
+          # CONFIG_NOMOUNT=y và strings có NoMount), đỏ oan nhiều lần.
+          # Mục 7 + .config thật dưới đây chỉ để soi thông tin.
+          # Gate cứng duy nhất còn lại: đủ manager + hash ở dưới.
+          echo "--- .config thật (out*/.config, thông tin) ---"
           grep -H -E '^CONFIG_(NOMOUNT|IKCONFIG)(=| )' kernel/out*/.config 2>/dev/null || echo "(không thấy CONFIG_NOMOUNT trong .config)"
-          FAIL=""
           if [ "$ENABLE_NOMOUNT" = "1" ]; then
             if [ -s "$CFG" ] && grep -q "^CONFIG_NOMOUNT=y" "$CFG"; then
-              echo "✅ CONFIG_NOMOUNT=y trong IKCONFIG"
+              echo "ℹ️ CONFIG_NOMOUNT=y trong IKCONFIG"
             else
-              echo "❌ enable_nomount=true nhưng IKCONFIG không có CONFIG_NOMOUNT=y"
-              FAIL="$FAIL CONFIG_NOMOUNT"
+              echo "ℹ️ IKCONFIG không hiện CONFIG_NOMOUNT=y (chỉ thông tin, không fail; xem .config/strings ở trên)"
             fi
           fi
           MISSING=""
@@ -472,11 +472,15 @@ jobs:
             MISSING="$MISSING MidoriSU-hash"
           fi
           fi
-          if [ -n "$FAIL$MISSING" ]; then
-            echo "::error::Check Image KsuNext FAILED, thiếu:$FAIL$MISSING"
+          if [ -n "$MISSING" ]; then
+            echo "::error::Check Image KsuNext FAILED, thiếu:$MISSING"
             exit 1
           fi
-          echo "✅ Check Image KsuNext PASS: đủ 10 manager + hash KernelSU-Next/FinaSU/MidoriSU$([ "$ENABLE_NOMOUNT" = "1" ] && echo " + CONFIG_NOMOUNT=y")"
+          if [ "$ROOT_MODE" = "noroot" ]; then
+            echo "✅ Check Image KsuNext PASS (noroot: bỏ qua gate manager, NoMount chỉ thông tin)"
+          else
+            echo "✅ Check Image KsuNext PASS: đủ 10 manager + hash KernelSU-Next/FinaSU/MidoriSU (NoMount chỉ thông tin, không gate)"
+          fi
 
       - name: "📦 Package Raw Kernel Images for HyperOS 4 (.img / dtb)"
         if: success() && matrix.target_os == 'hyperos'
