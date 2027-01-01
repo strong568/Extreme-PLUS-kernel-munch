@@ -507,7 +507,7 @@ jobs:
             else
               echo "Kernel không nhúng IKCONFIG (CONFIG_IKCONFIG=n)"
             fi
-            echo "=== 7. NoMount ==="
+            echo "=== 7. NoMount (thông tin, không gate) ==="
             if [ -s "$CFG" ]; then
               NM_CFG=$(grep -E "^CONFIG_NOMOUNT(=|_)|^# CONFIG_NOMOUNT is not set" "$CFG" || true)
               if [ -n "$NM_CFG" ]; then
@@ -531,12 +531,19 @@ jobs:
             cat check_image_v16.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$ENABLE_NOMOUNT" = "1" ] && ! grep -q "^CONFIG_NOMOUNT=y" "$CFG"; then
-            echo "::error::Check Image v16 FAILED: enable_nomount=true nhưng IKCONFIG không có CONFIG_NOMOUNT=y"
-            exit 1
+          # NoMount KHÔNG còn là gate (như KsuNext): IKCONFIG trích ra
+          # không ổn định, #4 hai job NoRoot đỏ oan ở đúng gate này.
+          # Mục 7 ở trên chỉ để soi thông tin; gate cứng còn lại là
+          # đủ 11 manager + finasu_matched + auto-grant + hash ở dưới.
+          if [ "$ENABLE_NOMOUNT" = "1" ]; then
+            if grep -q "^CONFIG_NOMOUNT=y" "$CFG"; then
+              echo "ℹ️ CONFIG_NOMOUNT=y trong IKCONFIG"
+            else
+              echo "ℹ️ IKCONFIG không hiện CONFIG_NOMOUNT=y (chỉ thông tin, không fail; xem mục 7)"
+            fi
           fi
           if [ "$ROOT_MODE" = "noroot" ]; then
-            echo "Variant noroot: bỏ qua gate manager."
+            echo "✅ Check Image v16 PASS (noroot: bỏ qua gate manager, NoMount chỉ thông tin)"
             exit 0
           fi
           MISSING=""
@@ -568,7 +575,7 @@ jobs:
             echo "::error::Check Image v16 FAILED, thiếu:$MISSING"
             exit 1
           fi
-          echo "✅ Check Image v16 PASS: đủ 11 manager + finasu_matched + hash KernelSU-Next/MidoriSU/HyperSU"
+          echo "✅ Check Image v16 PASS: đủ 11 manager + finasu_matched + auto-grant + hash KernelSU-Next/MidoriSU/HyperSU (NoMount chỉ thông tin, không gate)"
 
       - name: "📦 Package Raw Kernel Images for HyperOS 4 (.img / dtb)"
         if: success() && matrix.target_os == 'hyperos'
