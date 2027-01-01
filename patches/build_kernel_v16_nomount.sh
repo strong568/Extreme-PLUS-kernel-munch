@@ -270,13 +270,16 @@ if arr_m:
         body,
     )
     # v16: BakaSU shares the ReSukiSU certificate, Sukisu-nova shares the
-    # SukiSU certificate, noroiSU has its own. Rename the SukiSU row and add
-    # the missing rows unconditionally (mask 0xff has no bits left for them),
-    # otherwise the Image strings/gate never see these three names.
+    # SukiSU certificate, noroiSU/MidoriSU have their own. Rename the SukiSU
+    # row and add the missing rows unconditionally (mask 0xff has no bits
+    # left for them), otherwise the Image strings/gate never see these names.
+    # MidoriSU cert verified from midori01/KernelSU release APK
+    # (MidoriSU_2027.01.01_33858-release.apk): size 0x368.
     new_body = new_body.replace('"SukiSU"', '"Sukisu-nova"')
     for _size, _hash, _name in [
         ("0x377", "d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64", "BakaSU"),
         ("0x37c", "cb4c3be2293943b82bd85c77a93c2317d34b99b8dc1b323b75ff8cebb4b2c2ba", "noroiSU"),
+        ("0x368", "b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42", "MidoriSU"),
     ]:
         if f'"{_name}"' not in new_body:
             new_body = new_body.rstrip() + f'\n    {{ {_size}, "{_hash}", APK_SIGN_FLAG_TRUSTED, "{_name}" }},'
@@ -400,7 +403,7 @@ patch_exact(os.environ.get("FINASU_DYNAMIC_MANAGER_C", ""), [
             if (!app->preset)
                 reset_compat(app);"""),
     # v16 auto-grant: a trusted preset noted by the scan is granted at once,
-    # so secondary managers (KernelSU-Next, BakaSU, Sukisu-nova, noroiSU...)
+    # so secondary managers (KernelSU-Next, BakaSU, Sukisu-nova, noroiSU, MidoriSU...)
     # work without toggling "Set as Dynamic Manager" in the primary manager.
     ("""    if (strcmp(app->hash, match->hash) || strcmp(app->package, package)) {
         reset_compat(app);
