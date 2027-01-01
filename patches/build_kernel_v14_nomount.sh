@@ -211,8 +211,12 @@ patch_finasu_multi_manager() {
     local apk_c="$ksu_root/manager/apk_sign.c"
     [ -f "$apk_c" ] || apk_c="$ksu_root/apk_sign.c"
 
-    echo "[*] Patching ${ACTIVE_ENGINE_NAME} apk_sign.c (exact match for check_block & apk_sign_keys)..."
+    local manager_dir
+    manager_dir="$(dirname "$apk_c")"
+    echo "[*] Patching ${ACTIVE_ENGINE_NAME} multi-manager (apk_sign/throne_tracker/dynamic_manager)..."
     FINASU_APK_SIGN_C="$apk_c" \
+    FINASU_THRONE_TRACKER_C="$manager_dir/throne_tracker.c" \
+    FINASU_DYNAMIC_MANAGER_C="$manager_dir/dynamic_manager.c" \
     FINASU_EXTRA_SHA256="${FINASU_EXTRA_SHA256:-}" \
     FINASU_CERT_HASH="${FINASU_CERT_HASH:-}" \
     FINASU_CERT_SIZE="${FINASU_CERT_SIZE:-}" \
@@ -310,7 +314,7 @@ if all_match_hashes and "finasu_matched_sha256_list" not in s:
                 "        if (match) {\n"
                 "            match->index = -1;\n"
                 "            match->trusted = true;\n"
-                "            match->preset = false;\n"
+                "            match->preset = true;\n"
                 "            match->dynamic = true;\n"
                 "            match->size = certificate_size;\n"
                 "            match->name = \"finasu_matched\";\n"
@@ -320,6 +324,67 @@ if all_match_hashes and "finasu_matched_sha256_list" not in s:
                 "    }"
             )
             s = s[:end_cb.start()] + hook_code + s[end_cb.start():]
+
+# --- BMW multi-manager fix -------------------------------------------------
+# Upstream preset rows carry flags=0 (recognized, not auto-authorized) and
+# match->preset = !match->trusted. The loop above flips every preset row to
+# APK_SIGN_FLAG_TRUSTED, which alone makes throne_tracker crown *each* preset
+# manager in scan order, overwriting the single manager_appid; the loser is
+# never noted in the dynamic-manager table, so e.g. KernelSU-Next is not
+# recognized while FinaSU is installed. Fix all three sides:
+#   1. apk_sign.c: preset = (index != 0) so secondary managers stay preset
+#      even though they are trusted.
+#   2. throne_tracker.c: crown only index 0 (the engine's own manager);
+#      every other matched manager goes through note_candidate_manager().
+#   3. dynamic_manager.c: a trusted preset is exempt from grants_strict and
+#      keeps trusted across dynamic_manager_set()/load(), which otherwise
+#      recompute trusted from the userspace sign list alone.
+def patch_exact(path, pairs, label):
+    if not path or not os.path.isfile(path):
+        raise SystemExit(f"[ERROR] multi-manager: {label} not found: {path}")
+    text = open(path, "r", encoding="utf-8", errors="ignore").read()
+    before = text
+    for old_pat, new_pat in pairs:
+        if new_pat in text:
+            continue
+        if old_pat not in text:
+            raise SystemExit(f"[ERROR] multi-manager: pattern not found in {label}: {old_pat!r}")
+        text = text.replace(old_pat, new_pat, 1)
+    if text != before:
+        open(path, "w", encoding="utf-8").write(text)
+        print(f"  [+] multi-manager patched {label}")
+    else:
+        print(f"  [*] multi-manager already patched {label}")
+
+# 1. apk_sign.c (in-memory s, written below)
+if "match->preset = (i != 0);" not in s:
+    if "match->preset = !match->trusted;" not in s:
+        raise SystemExit("[ERROR] multi-manager: preset assignment not found in apk_sign.c")
+    s = s.replace("match->preset = !match->trusted;",
+                  "match->preset = (i != 0); /* BMW multi-manager: trusted presets stay preset */", 1)
+
+# 2. throne_tracker.c
+patch_exact(os.environ.get("FINASU_THRONE_TRACKER_C", ""), [
+    ("if (matched && match.trusted && match.index >= 0) {",
+     "if (matched && match.trusted && match.index == 0) { /* BMW multi-manager: crown primary only */"),
+], "throne_tracker.c")
+
+# 3. dynamic_manager.c
+patch_exact(os.environ.get("FINASU_DYNAMIC_MANAGER_C", ""), [
+    ("if (grants_strict && !app->granted)",
+     "if (grants_strict && !app->granted && !app->preset) /* BMW multi-manager */"),
+    ("""            app->trusted = sign != NULL;
+            if (!sign)
+                reset_compat(app);""",
+     """            app->trusted = sign != NULL || app->preset; /* BMW multi-manager */
+            if (!sign && !app->preset)
+                reset_compat(app);"""),
+    ("""            app->trusted = sign != NULL;
+            reset_compat(app);""",
+     """            app->trusted = sign != NULL || app->preset; /* BMW multi-manager */
+            if (!app->preset)
+                reset_compat(app);"""),
+], "dynamic_manager.c")
 
 if s != orig:
     open(apk_c, "w", encoding="utf-8").write(s)
