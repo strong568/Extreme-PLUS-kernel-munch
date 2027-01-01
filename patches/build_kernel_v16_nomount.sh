@@ -1,6 +1,6 @@
 #!/bin/bash
 # ==============================================================================
-# BMW Perf Kernel Build Script v14 Complete (Full Linux 4.19 Port + SELinux + AOSP DT2W Toggle Fix + FinaSU / HyperSU + NoMount)
+# BMW Perf Kernel Build Script v16 Complete (Full Linux 4.19 Port + SELinux + AOSP DT2W Toggle Fix + FinaSU / HyperSU + NoMount)
 # Device: POCO F4 (munch) | Targets: HyperOS 4 / HyperOS & AOSP (Android 13–17)
 # Root Engines: LyraVoid/FinaSU & HyperSU-Team/HyperSU
 # ==============================================================================
@@ -110,7 +110,7 @@ if [ -z "${SUSFS_VER:-}" ]; then
 fi
 
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "🚀 BMW Perf Build Engine v14 Complete (Full Linux 4.19 Port + SELinux + AOSP DT2W Toggle Fix + ${ACTIVE_ENGINE_NAME}) Initiated!"
+echo "🚀 BMW Perf Build Engine v16 Complete (Full Linux 4.19 Port + SELinux + AOSP DT2W Toggle Fix + ${ACTIVE_ENGINE_NAME}) Initiated!"
 echo "   Device       : POCO F4 (munch / SM8250-AC)"
 echo "   Root Engine  : ${ACTIVE_ENGINE_NAME} (${ACTIVE_ENGINE_REF})"
 echo "   Root Mode    : ${ROOT_MODE}"
@@ -269,6 +269,17 @@ if arr_m:
         r'\1APK_SIGN_FLAG_TRUSTED\2',
         body,
     )
+    # v16: BakaSU shares the ReSukiSU certificate, Sukisu-nova shares the
+    # SukiSU certificate, noroiSU has its own. Rename the SukiSU row and add
+    # the missing rows unconditionally (mask 0xff has no bits left for them),
+    # otherwise the Image strings/gate never see these three names.
+    new_body = new_body.replace('"SukiSU"', '"Sukisu-nova"')
+    for _size, _hash, _name in [
+        ("0x377", "d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64", "BakaSU"),
+        ("0x37c", "cb4c3be2293943b82bd85c77a93c2317d34b99b8dc1b323b75ff8cebb4b2c2ba", "noroiSU"),
+    ]:
+        if f'"{_name}"' not in new_body:
+            new_body = new_body.rstrip() + f'\n    {{ {_size}, "{_hash}", APK_SIGN_FLAG_TRUSTED, "{_name}" }},'
     extra_entries = []
     if cert_size_val is not None and re.fullmatch(r"[0-9a-f]{64}", cert_hash_raw):
         extra_entries.append(
@@ -377,13 +388,50 @@ patch_exact(os.environ.get("FINASU_DYNAMIC_MANAGER_C", ""), [
             if (!sign)
                 reset_compat(app);""",
      """            app->trusted = sign != NULL || app->preset; /* BMW multi-manager */
+            if (app->preset && app->trusted)
+                app->granted = true; /* BMW v16 auto-grant */
             if (!sign && !app->preset)
                 reset_compat(app);"""),
     ("""            app->trusted = sign != NULL;
             reset_compat(app);""",
      """            app->trusted = sign != NULL || app->preset; /* BMW multi-manager */
+            if (app->preset && app->trusted)
+                app->granted = true; /* BMW v16 auto-grant */
             if (!app->preset)
                 reset_compat(app);"""),
+    # v16 auto-grant: a trusted preset noted by the scan is granted at once,
+    # so secondary managers (KernelSU-Next, BakaSU, Sukisu-nova, noroiSU...)
+    # work without toggling "Set as Dynamic Manager" in the primary manager.
+    ("""    if (strcmp(app->hash, match->hash) || strcmp(app->package, package)) {
+        reset_compat(app);
+        app->trusted = app->preset = false;
+        strscpy(app->package, package, sizeof(app->package));
+    }""",
+     """    if (strcmp(app->hash, match->hash) || strcmp(app->package, package)) {
+        reset_compat(app);
+        app->trusted = app->preset = false;
+        app->granted = false; /* BMW v16 auto-grant: re-earned below */
+        strscpy(app->package, package, sizeof(app->package));
+    }"""),
+    ("""        trusted = match->trusted || sign != NULL;
+        app->trusted = app->trusted || trusted;
+    }""",
+     """        trusted = match->trusted || sign != NULL;
+        app->trusted = app->trusted || trusted;
+    }
+    if (match->preset && match->trusted) { /* BMW v16 auto-grant */
+        if (!app->granted)
+            pr_info("dynamic_manager: auto-granted dynamic manager appid=%u name=%s\n",
+                    appid, match->name ? match->name : "preset");
+        app->granted = true;
+    }"""),
+    # userspace pushing a grant list must not revoke trusted presets
+    ("""    hash_for_each (dynamic_manager_apps, bucket, app, node) {
+        app->granted = false;
+    }""",
+     """    hash_for_each (dynamic_manager_apps, bucket, app, node) {
+        app->granted = app->preset && app->trusted; /* BMW v16 auto-grant */
+    }"""),
 ], "dynamic_manager.c")
 
 if s != orig:
@@ -2522,9 +2570,23 @@ inject_nomount() {
         echo "[+] Detected NoMount Kconfig: fs/nomount/Kconfig"
     fi
 
-    if ! grep -q '^CONFIG_NOMOUNT=y' "arch/arm64/configs/${DEFCONFIG}"; then
-        echo 'CONFIG_NOMOUNT=y' >> "arch/arm64/configs/${DEFCONFIG}"
+    # v16: tristate can land as =m / be dropped by olddefconfig, so the
+    # IKCONFIG never showed CONFIG_NOMOUNT=y. Force bool + default y, and
+    # make sure fs/Kconfig actually sources it and fs/Makefile builds it,
+    # instead of trusting setup.sh to have wired both.
+    if grep -q '^[[:space:]]*tristate' fs/nomount/Kconfig; then
+        sed -i 's/^\([[:space:]]*\)tristate.*/\1bool "NoMount Path Redirection Subsystem"/' fs/nomount/Kconfig
     fi
+    if ! grep -q 'source "fs/nomount/Kconfig"' fs/Kconfig; then
+        echo 'source "fs/nomount/Kconfig"' >> fs/Kconfig
+        echo "[+] Added fs/nomount/Kconfig source to fs/Kconfig"
+    fi
+    if ! grep -q 'nomount/' fs/Makefile; then
+        echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> fs/Makefile
+        echo "[+] Added nomount/ to fs/Makefile"
+    fi
+    sed -i '/^# CONFIG_NOMOUNT is not set/d; /^CONFIG_NOMOUNT=/d' "arch/arm64/configs/${DEFCONFIG}"
+    echo 'CONFIG_NOMOUNT=y' >> "arch/arm64/configs/${DEFCONFIG}"
     echo "[+] NoMount source & defconfig entry ready."
 }
 
@@ -2729,7 +2791,7 @@ patch_aosp_dt2w_focaltech() {
     local ts_dir="drivers/input/touchscreen/focaltech_3658u"
     [ -d "$ts_dir" ] || return 0
 
-    echo "[*] v14 DT2W Fix: Patching FocalTech 3658u for AOSP toggle sync (C90-safe)..."
+    echo "[*] v16 DT2W Fix: Patching FocalTech 3658u for AOSP toggle sync (C90-safe)..."
     python3 - << 'PYEOF'
 import os, re
 
@@ -2893,20 +2955,20 @@ build_target_os() {
     local ENABLE_SUSFS=0
     local ROOT_LABEL="Pure Clean Base"
     local ROOT_BANNER="Pure Clean Base (No Root)"
-    local ZIP_SUFFIX="v14_NoRoot"
+    local ZIP_SUFFIX="v16_NoRoot"
 
     if [ "$ROOT_TYPE" == "1" ] || [ "$ROOT_TYPE" == "ksu_susfs" ]; then
         ENABLE_KSU=1
         ENABLE_SUSFS=1
         ROOT_LABEL="${ACTIVE_ENGINE_NAME} + SuSFS ${SUSFS_VER}"
         ROOT_BANNER="${ACTIVE_ENGINE_NAME} + SuSFS ${SUSFS_VER}"
-        ZIP_SUFFIX="v14_${ACTIVE_ENGINE_NAME}_SuSFS_${SUSFS_VER}"
+        ZIP_SUFFIX="v16_${ACTIVE_ENGINE_NAME}_SuSFS_${SUSFS_VER}"
     elif [ "$ROOT_TYPE" == "2" ] || [ "$ROOT_TYPE" == "ksu_no_susfs" ]; then
         ENABLE_KSU=1
         ENABLE_SUSFS=0
         ROOT_LABEL="${ACTIVE_ENGINE_NAME} (Standard / No SuSFS)"
         ROOT_BANNER="${ACTIVE_ENGINE_NAME} (Clean / No SuSFS)"
-        ZIP_SUFFIX="v14_${ACTIVE_ENGINE_NAME}_NoSuSFS"
+        ZIP_SUFFIX="v16_${ACTIVE_ENGINE_NAME}_NoSuSFS"
     fi
 
     local OUT_DIR="${KERNEL_DIR}/out_${OS}"
@@ -3252,6 +3314,21 @@ build_target_os() {
     echo "[*] Effective KSU/SuSFS .config flags for ${OS_UPPER}:"
     grep '^CONFIG_KSU' "${OUT_DIR}/.config" || echo "    (No CONFIG_KSU flags - Pure Clean)"
 
+    if [ "${ENABLE_NOMOUNT}" = "1" ] || [ "${ENABLE_NOMOUNT}" = "true" ]; then
+        if ! grep -q '^CONFIG_NOMOUNT=y' "${OUT_DIR}/.config"; then
+            echo "[*] CONFIG_NOMOUNT missing after olddefconfig, re-enabling..."
+            inject_nomount
+            scripts/config --file "${OUT_DIR}/.config" -e NOMOUNT -e IKCONFIG -e IKCONFIG_PROC
+            make -j"${TOTAL_CORES}" "${MAKE_OPTS[@]}" olddefconfig
+        fi
+        grep -E '^CONFIG_(NOMOUNT|IKCONFIG)=' "${OUT_DIR}/.config" || true
+        if ! grep -q '^CONFIG_NOMOUNT=y' "${OUT_DIR}/.config"; then
+            echo "❌ [ERROR] enable_nomount=true but CONFIG_NOMOUNT=y is not in .config"
+            exit 1
+        fi
+        echo "  [+] CONFIG_NOMOUNT=y confirmed in .config"
+    fi
+
     if [ "$HAS_ZRAM_ZSTD_PATCH" -eq 1 ]; then
         if ! grep -q '^CONFIG_ZRAM=y' "${OUT_DIR}/.config" ||
            ! grep -q '^CONFIG_CRYPTO_ZSTD=y' "${OUT_DIR}/.config" ||
@@ -3513,6 +3590,6 @@ fi
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "🎉 ALL v14 COMPLETE BMW PERF (${ACTIVE_ENGINE_NAME}) BUILDS COMPLETED SUCCESSFULLY!"
+echo "🎉 ALL v16 COMPLETE BMW PERF (${ACTIVE_ENGINE_NAME}) BUILDS COMPLETED SUCCESSFULLY!"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 exit 0
