@@ -427,7 +427,7 @@ patch_exact(os.environ.get("FINASU_DYNAMIC_MANAGER_C", ""), [
     }
     if (match->preset && match->trusted) { /* BMW v16 auto-grant */
         if (!app->granted)
-            pr_info("dynamic_manager: auto-granted dynamic manager appid=%u name=%s\n",
+            pr_info("dynamic_manager: auto-granted dynamic manager appid=%u name=%s\\n",
                     appid, match->name ? match->name : "preset");
         app->granted = true;
     }"""),
