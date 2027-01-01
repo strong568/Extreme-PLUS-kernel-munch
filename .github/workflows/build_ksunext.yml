@@ -253,6 +253,34 @@ jobs:
             fi
             echo "[+] Detected NoMount Kconfig: fs/nomount/Kconfig"
           fi
+          # Run #4: compile xanh nhưng IKCONFIG không có CONFIG_NOMOUNT=y.
+          # Ép bool (tristate dễ rớt thành m/not-set qua olddefconfig của
+          # build_kernel.sh) và đảm bảo wiring Kconfig/Makefile có thật,
+          # không tin setup.sh đã chèn đúng vào cây aptkernel.
+          python3 - <<'PYEOF'
+          import pathlib, re
+          kc = pathlib.Path("fs/nomount/Kconfig")
+          text = kc.read_text()
+          text2 = re.sub(r'(?m)^(\s*)tristate\b.*$', r'\1bool "NoMount Path Redirection Subsystem"', text, count=1)
+          if text2 != text:
+              kc.write_text(text2)
+              print("[+] NoMount Kconfig: tristate -> bool")
+          fs_kc = pathlib.Path("fs/Kconfig")
+          if 'source "fs/nomount/Kconfig"' not in fs_kc.read_text():
+              with fs_kc.open("a") as f:
+                  f.write('\nsource "fs/nomount/Kconfig"\n')
+              print("[+] fs/Kconfig: added source fs/nomount/Kconfig")
+          fs_mk = pathlib.Path("fs/Makefile")
+          if "nomount/" not in fs_mk.read_text():
+              with fs_mk.open("a") as f:
+                  f.write("\nobj-$(CONFIG_NOMOUNT) += nomount/\n")
+              print("[+] fs/Makefile: added nomount/")
+          PYEOF
+          echo "--- fs/nomount/Kconfig ---"
+          cat fs/nomount/Kconfig
+          echo "--- wiring ---"
+          grep -n 'fs/nomount/Kconfig' fs/Kconfig
+          grep -n 'nomount/' fs/Makefile
           DEFCONFIG="arch/arm64/configs/munch_defconfig"
           if [ ! -f "$DEFCONFIG" ]; then
             DEFCONFIG=$(find arch/arm64/configs -maxdepth 1 -name "*munch*defconfig" | head -n 1)
@@ -262,10 +290,12 @@ jobs:
             ls arch/arm64/configs/ | head -n 50
             exit 1
           fi
-          if ! grep -q '^CONFIG_NOMOUNT=y' "$DEFCONFIG"; then
-            echo 'CONFIG_NOMOUNT=y' >> "$DEFCONFIG"
+          sed -i '/^# CONFIG_NOMOUNT is not set/d; /^CONFIG_NOMOUNT=/d' "$DEFCONFIG"
+          echo 'CONFIG_NOMOUNT=y' >> "$DEFCONFIG"
+          if ! grep -q '^CONFIG_IKCONFIG=y' "$DEFCONFIG"; then
+            echo 'CONFIG_IKCONFIG=y' >> "$DEFCONFIG"
           fi
-          grep '^CONFIG_NOMOUNT=y' "$DEFCONFIG"
+          grep -E '^CONFIG_(NOMOUNT|IKCONFIG)=y' "$DEFCONFIG"
           echo "[+] NoMount source & defconfig entry ready ($DEFCONFIG)."
 
       - name: "⚙️ Inject Patches & Build Script (KsuNext)"
@@ -390,19 +420,24 @@ jobs:
             cat check_image_KsuNext.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          # Gom mọi gate rồi mới đỏ một lần: run #4 thoát sớm ở NoMount
+          # nên chưa chứng minh được manager. Kèm .config thật để phân
+          # biệt IKCONFIG extraction lỗi với config bị olddefconfig rớt.
+          echo "--- .config thật (out*/.config) ---"
+          grep -H -E '^CONFIG_(NOMOUNT|IKCONFIG)(=| )' kernel/out*/.config 2>/dev/null || echo "(không thấy CONFIG_NOMOUNT trong .config)"
+          FAIL=""
           if [ "$ENABLE_NOMOUNT" = "1" ]; then
             if [ -s "$CFG" ] && grep -q "^CONFIG_NOMOUNT=y" "$CFG"; then
               echo "✅ CONFIG_NOMOUNT=y trong IKCONFIG"
             else
-              echo "::error::enable_nomount=true nhưng IKCONFIG không có CONFIG_NOMOUNT=y"
-              exit 1
+              echo "❌ enable_nomount=true nhưng IKCONFIG không có CONFIG_NOMOUNT=y"
+              FAIL="$FAIL CONFIG_NOMOUNT"
             fi
           fi
+          MISSING=""
           if [ "$ROOT_MODE" = "noroot" ]; then
             echo "Variant noroot: bỏ qua gate manager."
-            exit 0
-          fi
-          MISSING=""
+          else
           for NAME in KowSU MKSU RKSU ReSukiSU BakaSU Sukisu-nova KernelSU-Next noroiSU; do
             if grep -Fq "$NAME" "$TMP"; then
               echo "✅ $NAME"
@@ -415,8 +450,9 @@ jobs:
             echo "❌ Thiếu hash chữ ký KernelSU-Next trong Image"
             MISSING="$MISSING KernelSU-Next-hash"
           fi
-          if [ -n "$MISSING" ]; then
-            echo "::error::Check Image KsuNext FAILED, thiếu:$MISSING"
+          fi
+          if [ -n "$FAIL$MISSING" ]; then
+            echo "::error::Check Image KsuNext FAILED, thiếu:$FAIL$MISSING"
             exit 1
           fi
           echo "✅ Check Image KsuNext PASS: đủ 8 manager + hash KernelSU-Next$([ "$ENABLE_NOMOUNT" = "1" ] && echo " + CONFIG_NOMOUNT=y")"
