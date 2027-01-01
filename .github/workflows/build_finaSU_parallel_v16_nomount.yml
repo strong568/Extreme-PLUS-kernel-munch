@@ -287,8 +287,8 @@ jobs:
           esac
 
           SUSFS_VER=$(curl -fsSL "$SUSFS_RAW_URL" 2>/dev/null | grep -oP '#define\s+SUSFS_VERSION\s+"\K[^"]+' | head -n 1 || true)
-          if [ -z "$SUSFS_VER" ] && [ -f "patches/build_kernel_v15_nomount.sh" ]; then
-            SUSFS_VER=$(grep -oP 'SuSFS \Kv[0-9]+\.[0-9]+\.[0-9]+' patches/build_kernel_v15_nomount.sh | head -n 1 || true)
+          if [ -z "$SUSFS_VER" ] && [ -f "patches/build_kernel_v16_nomount.sh" ]; then
+            SUSFS_VER=$(grep -oP 'SuSFS \Kv[0-9]+\.[0-9]+\.[0-9]+' patches/build_kernel_v16_nomount.sh | head -n 1 || true)
           fi
           SUSFS_VER="${SUSFS_VER:-v2.4.0}"
           case "$SUSFS_VER" in
@@ -408,17 +408,17 @@ jobs:
       - name: "⚙️ Inject Patches & Build Script (v15)"
         run: |
           cp patches/* kernel/
-          if [ -f "patches/build_kernel_v15_nomount.sh" ]; then
-            cp -f "patches/build_kernel_v15_nomount.sh" "kernel/build_kernel_v15_nomount.sh"
-          elif [ -f "build_kernel_v15_nomount.sh" ]; then
-            cp -f "build_kernel_v15_nomount.sh" "kernel/build_kernel_v15_nomount.sh"
+          if [ -f "patches/build_kernel_v16_nomount.sh" ]; then
+            cp -f "patches/build_kernel_v16_nomount.sh" "kernel/build_kernel_v16_nomount.sh"
+          elif [ -f "build_kernel_v16_nomount.sh" ]; then
+            cp -f "build_kernel_v16_nomount.sh" "kernel/build_kernel_v16_nomount.sh"
           elif [ -f "patches/build_kernel_v15.sh" ]; then
-            cp -f "patches/build_kernel_v15.sh" "kernel/build_kernel_v15_nomount.sh"
+            cp -f "patches/build_kernel_v15.sh" "kernel/build_kernel_v16_nomount.sh"
           else
-            echo "❌ [ERROR] build_kernel_v15_nomount.sh not found!"
+            echo "❌ [ERROR] build_kernel_v16_nomount.sh not found!"
             exit 1
           fi
-          chmod +x kernel/build_kernel_v15_nomount.sh
+          chmod +x kernel/build_kernel_v16_nomount.sh
 
       - name: "🏷️ Modify kernel version string (-perf-g<commit>)"
         run: |
@@ -433,9 +433,9 @@ jobs:
             echo 'CONFIG_LOCALVERSION=""' >> "$file"
           done
 
-          if [ -f "build_kernel_v15_nomount.sh" ]; then
-            sed -i -E 's|^([[:space:]]*)LOCALVER=.*|LOCALVER=""|g' build_kernel_v15_nomount.sh
-            sed -i -E 's|--set-str[[:space:]]+LOCALVERSION[[:space:]]+[^[:space:]]+|--set-str LOCALVERSION "" -d LOCALVERSION_AUTO|g' build_kernel_v15_nomount.sh
+          if [ -f "build_kernel_v16_nomount.sh" ]; then
+            sed -i -E 's|^([[:space:]]*)LOCALVER=.*|LOCALVER=""|g' build_kernel_v16_nomount.sh
+            sed -i -E 's|--set-str[[:space:]]+LOCALVERSION[[:space:]]+[^[:space:]]+|--set-str LOCALVERSION "" -d LOCALVERSION_AUTO|g' build_kernel_v16_nomount.sh
           fi
 
           rm -f localversion*
@@ -466,7 +466,7 @@ jobs:
           NOMOUNT_REF: ${{ needs.prepare.outputs.nomount_ref }}
         run: |
           cd kernel
-          ./build_kernel_v15_nomount.sh munch "${{ matrix.root_mode }}" "${{ matrix.target_os }}"
+          ./build_kernel_v16_nomount.sh munch "${{ matrix.root_mode }}" "${{ matrix.target_os }}"
           ls -lh BMW_Perf*.zip
 
       - name: "📦 Package Raw Kernel Images for HyperOS 4 (.img / dtb)"
