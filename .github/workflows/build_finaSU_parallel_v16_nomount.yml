@@ -19,7 +19,7 @@ on:
           - 'android17-aptusitu'
           - 'pr74_build125'
       root_engine:
-        description: 'Root Engine: finasu (LyraVoid/FinaSU - Multi-Manager: FinaSU, KowSU, MKSU, RKSU, ReSukiSU, BakaSU, Sukisu-nova, KernelSU-Next, noroiSU, MidoriSU)'
+        description: 'Root Engine: finasu (LyraVoid/FinaSU - Multi-Manager: FinaSU, KowSU, MKSU, RKSU, ReSukiSU, BakaSU, Sukisu-nova, KernelSU-Next, noroiSU, MidoriSU, HyperSU)'
         required: true
         type: choice
         default: 'finasu'
@@ -540,7 +540,7 @@ jobs:
             exit 0
           fi
           MISSING=""
-          for NAME in FinaSU KowSU MKSU RKSU ReSukiSU BakaSU Sukisu-nova KernelSU-Next noroiSU MidoriSU finasu_matched; do
+          for NAME in FinaSU KowSU MKSU RKSU ReSukiSU BakaSU Sukisu-nova KernelSU-Next noroiSU MidoriSU HyperSU finasu_matched; do
             if grep -Fq "$NAME" "$TMP"; then
               echo "✅ $NAME"
             else
@@ -560,11 +560,15 @@ jobs:
             echo "❌ Thiếu hash chữ ký MidoriSU trong Image"
             MISSING="$MISSING MidoriSU-hash"
           fi
+          if ! grep -Fq "aaef52d74182a668b257065f27a53ecb3669047826c5090ed8102af6a7c3bcc4" "$TMP"; then
+            echo "❌ Thiếu hash chữ ký HyperSU trong Image"
+            MISSING="$MISSING HyperSU-hash"
+          fi
           if [ -n "$MISSING" ]; then
             echo "::error::Check Image v16 FAILED, thiếu:$MISSING"
             exit 1
           fi
-          echo "✅ Check Image v16 PASS: đủ 10 manager + finasu_matched + hash KernelSU-Next/MidoriSU"
+          echo "✅ Check Image v16 PASS: đủ 11 manager + finasu_matched + hash KernelSU-Next/MidoriSU/HyperSU"
 
       - name: "📦 Package Raw Kernel Images for HyperOS 4 (.img / dtb)"
         if: success() && matrix.target_os == 'hyperos'
