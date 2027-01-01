@@ -3,7 +3,7 @@
 # BMW Perf Kernel Build Script (KernelSU-Next only + Multi-Manager) - branch bmw_KsuNext
 # Device: POCO F4 (munch) | Targets: HyperOS & AOSP
 # Root Engine: KernelSU-Next/KernelSU-Next (driver + primary manager)
-# Secondary managers (auto-granted): KowSU/MKSU/RKSU/ReSukiSU/BakaSU/Sukisu-nova/noroiSU
+# Secondary managers (auto-granted): KowSU/MKSU/RKSU/ReSukiSU/BakaSU/Sukisu-nova/noroiSU/FinaSU/MidoriSU
 # ==============================================================================
 
 set -e
@@ -200,6 +200,8 @@ static const struct { unsigned size; const char *hash; const char *name; } ksu_m
     { 0x377, "d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64", "BakaSU" },
     { 0x35c, "947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef", "Sukisu-nova" },
     { 0x37c, "cb4c3be2293943b82bd85c77a93c2317d34b99b8dc1b323b75ff8cebb4b2c2ba", "noroiSU" },
+    { 0x2cc, "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458", "FinaSU" },
+    { 0x368, "b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42", "MidoriSU" },
 };
 int ksu_manager_index(char *path)
 {
