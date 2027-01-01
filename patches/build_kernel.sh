@@ -50,7 +50,9 @@ case "$TARGET_OS" in
 esac
 
 ROOT_ENGINE="ksunext"
-KSUNEXT_REF="${KSUNEXT_REF:-main}"
+KSUNEXT_REF="${KSUNEXT_REF:-dev}"
+# KernelSU-Next has no main branch (default: dev); map legacy main input
+[ "$KSUNEXT_REF" = "main" ] && KSUNEXT_REF="dev"
 KSUNEXT_SETUP_URL="https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/${KSUNEXT_REF}/kernel/setup.sh"
 ACTIVE_ENGINE_NAME="KernelSU-Next"
 ACTIVE_ENGINE_REF="${KSUNEXT_REF}"
@@ -2413,9 +2415,9 @@ inject_ksunext() {
         rm -rf KernelSU-Next drivers/kernelsu
 
         if [ -n "${ACTIVE_ENGINE_REF}" ] && [ "${ACTIVE_ENGINE_REF}" != "latest" ]; then
-            curl -LSs "${ACTIVE_SETUP_URL}" | bash -s -- "${ACTIVE_ENGINE_REF}"
+            curl -fLSs "${ACTIVE_SETUP_URL}" | bash -s -- "${ACTIVE_ENGINE_REF}"
         else
-            curl -LSs "${ACTIVE_SETUP_URL}" | bash -s
+            curl -fLSs "${ACTIVE_SETUP_URL}" | bash -s
         fi
 
         if [ ! -d "drivers/kernelsu" ]; then
