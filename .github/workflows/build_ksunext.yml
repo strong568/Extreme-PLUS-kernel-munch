@@ -292,10 +292,10 @@ jobs:
           fi
           sed -i '/^# CONFIG_NOMOUNT is not set/d; /^CONFIG_NOMOUNT=/d' "$DEFCONFIG"
           echo 'CONFIG_NOMOUNT=y' >> "$DEFCONFIG"
-          if ! grep -q '^CONFIG_IKCONFIG=y' "$DEFCONFIG"; then
-            echo 'CONFIG_IKCONFIG=y' >> "$DEFCONFIG"
-          fi
-          grep -E '^CONFIG_(NOMOUNT|IKCONFIG)=y' "$DEFCONFIG"
+          sed -i '/^# CONFIG_IKCONFIG is not set/d; /^CONFIG_IKCONFIG=/d; /^# CONFIG_IKCONFIG_PROC is not set/d; /^CONFIG_IKCONFIG_PROC=/d' "$DEFCONFIG"
+          echo 'CONFIG_IKCONFIG=y' >> "$DEFCONFIG"
+          echo 'CONFIG_IKCONFIG_PROC=y' >> "$DEFCONFIG"
+          grep -E '^CONFIG_(NOMOUNT|IKCONFIG|IKCONFIG_PROC)=y' "$DEFCONFIG"
           echo "[+] NoMount source & defconfig entry ready ($DEFCONFIG)."
 
       - name: "⚙️ Inject Patches & Build Script (KsuNext)"
@@ -385,16 +385,29 @@ jobs:
             echo "=== 5. Hash chữ ký Manager (SHA-256) ==="
             grep -E "^[0-9a-f]{64}$" "$TMP" | sort -u || true
             echo "=== 6. IKCONFIG (KSU / KPM / SUSFS / NOMOUNT) ==="
-            POS=$(grep -abo "IKCFG_ST" "$F" | head -n1 | cut -d: -f1)
-            if [ -n "$POS" ]; then
-              tail -c +$((POS+9)) "$F" | zcat 2>/dev/null > "$CFG" || true
-              if [ -s "$CFG" ]; then
-                grep -E "^CONFIG_(KSU|KPM|NOMOUNT)" "$CFG" || true
-              else
-                echo "Không giải nén được IKCONFIG tại offset $POS"
+            # Thử MỌI offset IKCFG_ST, không chỉ offset đầu tiên: chuỗi
+            # IKCFG_ST có thể xuất hiện ở chỗ khác trong Image trước
+            # marker thật, lấy offset đầu sẽ giải nén ra rác/rỗng và
+            # gate đỏ oan dù CONFIG_NOMOUNT=y đã vào kernel (#4).
+            # Chỉ nhận bản giải nén chứa dòng CONFIG_ thật.
+            : > "$CFG"
+            FOUND_POS=""
+            for POS in $(grep -abo "IKCFG_ST" "$F" | cut -d: -f1); do
+              CAND=$(mktemp)
+              tail -c +$((POS+9)) "$F" | zcat 2>/dev/null > "$CAND" || true
+              if grep -q "^CONFIG_" "$CAND"; then
+                cp "$CAND" "$CFG"
+                FOUND_POS="$POS"
+                rm -f "$CAND"
+                break
               fi
+              rm -f "$CAND"
+            done
+            if [ -n "$FOUND_POS" ]; then
+              echo "IKCONFIG tại offset $FOUND_POS"
+              grep -E "^CONFIG_(KSU|KPM|NOMOUNT|IKCONFIG)" "$CFG" || true
             else
-              echo "Kernel không nhúng IKCONFIG (CONFIG_IKCONFIG=n)"
+              echo "Không giải nén được IKCONFIG (không offset IKCFG_ST nào cho ra CONFIG_)"
             fi
             echo "=== 7. NoMount ==="
             if [ -s "$CFG" ]; then
