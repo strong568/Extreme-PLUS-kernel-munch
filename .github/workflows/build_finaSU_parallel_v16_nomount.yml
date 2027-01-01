@@ -531,8 +531,9 @@ jobs:
             cat check_image_v16.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$ENABLE_NOMOUNT" = "1" ] && [ -s "$CFG" ] && ! grep -q "^CONFIG_NOMOUNT=y" "$CFG"; then
-            echo "::warning::enable_nomount=true nhưng IKCONFIG không có CONFIG_NOMOUNT=y"
+          if [ "$ENABLE_NOMOUNT" = "1" ] && ! grep -q "^CONFIG_NOMOUNT=y" "$CFG"; then
+            echo "::error::Check Image v16 FAILED: enable_nomount=true nhưng IKCONFIG không có CONFIG_NOMOUNT=y"
+            exit 1
           fi
           if [ "$ROOT_MODE" = "noroot" ]; then
             echo "Variant noroot: bỏ qua gate manager."
@@ -547,6 +548,10 @@ jobs:
               MISSING="$MISSING $NAME"
             fi
           done
+          if ! grep -Fq "auto-granted dynamic manager" "$TMP"; then
+            echo "❌ Thiếu marker auto-grant dynamic manager trong Image"
+            MISSING="$MISSING auto-grant"
+          fi
           if ! grep -Fq "79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7" "$TMP"; then
             echo "❌ Thiếu hash chữ ký KernelSU-Next trong Image"
             MISSING="$MISSING KernelSU-Next-hash"
