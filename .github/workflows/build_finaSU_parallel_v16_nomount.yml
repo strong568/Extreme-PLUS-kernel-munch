@@ -469,6 +469,94 @@ jobs:
           ./build_kernel_v16_nomount.sh munch "${{ matrix.root_mode }}" "${{ matrix.target_os }}"
           ls -lh BMW_Perf*.zip
 
+      - name: "🔍 Check Image v16 (KSU managers / SuSFS / NoMount)"
+        if: success()
+        env:
+          ROOT_MODE: ${{ matrix.root_mode }}
+          ENABLE_NOMOUNT: ${{ needs.prepare.outputs.enable_nomount }}
+        run: |
+          F=$(find kernel -path '*/arch/arm64/boot/Image' -type f 2>/dev/null | head -n 1)
+          if [ -z "$F" ] || [ ! -f "$F" ]; then
+            echo "::error::Không tìm thấy Image sau khi build"
+            exit 1
+          fi
+          echo "Image: $F"
+          TMP=$(mktemp)
+          CFG=$(mktemp)
+          strings "$F" > "$TMP"
+          {
+            echo "=== 1. Linux Version ==="
+            grep -m1 "Linux version " "$TMP" || true
+            echo "=== 2. SuSFS Version ==="
+            grep -iE "susfs is initialized|susfs.*version|susfs.*v[0-9]" "$TMP" | sort -u | head -n 10 || true
+            echo "=== 3. Tên nhánh KSU / Fork ==="
+            grep -iE "kernelsu-next|ksunext|sukisu|resukisu|rsuntk|rksu|mksu|wksu|wildksu|bakasu|finasu|midorisu|kowsu|hypersu|noroi|shirkneko|rifsxd|5ec1cff|weishu|multi_manager|multi-manager" "$TMP" | sort -u | head -n 30 || true
+            echo "=== 4. Driver / Git Tag & Phiên bản KSU / KPM ==="
+            grep -iE "ksu_version|ksu version|kernelsu.*version|kpm.*version|v[0-9]+\.[0-9]+\.[0-9]+.*(@|ksu|suki|next|dirty)|3[0-9]{4}-[0-9a-f]{7}" "$TMP" | grep -v "chksum_offset" | sort -u | head -n 25 || true
+            echo "=== 5. Hash chữ ký Manager (SHA-256) ==="
+            grep -E "^[0-9a-f]{64}$" "$TMP" | sort -u || true
+            echo "=== 6. IKCONFIG (KSU / KPM / SUSFS / NOMOUNT) ==="
+            POS=$(grep -abo "IKCFG_ST" "$F" | head -n1 | cut -d: -f1)
+            if [ -n "$POS" ]; then
+              tail -c +$((POS+9)) "$F" | zcat 2>/dev/null > "$CFG" || true
+              if [ -s "$CFG" ]; then
+                grep -E "^CONFIG_(KSU|KPM|NOMOUNT)" "$CFG" || true
+              else
+                echo "Không giải nén được IKCONFIG tại offset $POS"
+              fi
+            else
+              echo "Kernel không nhúng IKCONFIG (CONFIG_IKCONFIG=n)"
+            fi
+            echo "=== 7. NoMount ==="
+            if [ -s "$CFG" ]; then
+              NM_CFG=$(grep -E "^CONFIG_NOMOUNT(=|_)|^# CONFIG_NOMOUNT is not set" "$CFG" || true)
+              if [ -n "$NM_CFG" ]; then
+                echo "[IKCONFIG]"
+                echo "$NM_CFG"
+              else
+                echo "[IKCONFIG] Không thấy cờ CONFIG_NOMOUNT"
+              fi
+            fi
+            NM_STR=$(grep -iE "nomount|nm_version" "$TMP" | sort -u | head -n 20 || true)
+            if [ -n "$NM_STR" ]; then
+              echo "[Strings]"
+              echo "$NM_STR"
+            else
+              echo "[Strings] Không tìm thấy chuỗi NoMount trong Image"
+            fi
+          } | tee check_image_v16.txt
+          {
+            echo "## 🔍 Check Image v16 (${{ matrix.label }})"
+            echo '```text'
+            cat check_image_v16.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$ENABLE_NOMOUNT" = "1" ] && [ -s "$CFG" ] && ! grep -q "^CONFIG_NOMOUNT=y" "$CFG"; then
+            echo "::warning::enable_nomount=true nhưng IKCONFIG không có CONFIG_NOMOUNT=y"
+          fi
+          if [ "$ROOT_MODE" = "noroot" ]; then
+            echo "Variant noroot: bỏ qua gate manager."
+            exit 0
+          fi
+          MISSING=""
+          for NAME in FinaSU KowSU MKSU RKSU ReSukiSU BakaSU Sukisu-nova KernelSU-Next noroiSU finasu_matched; do
+            if grep -Fq "$NAME" "$TMP"; then
+              echo "✅ $NAME"
+            else
+              echo "❌ Thiếu $NAME trong Image"
+              MISSING="$MISSING $NAME"
+            fi
+          done
+          if ! grep -Fq "79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7" "$TMP"; then
+            echo "❌ Thiếu hash chữ ký KernelSU-Next trong Image"
+            MISSING="$MISSING KernelSU-Next-hash"
+          fi
+          if [ -n "$MISSING" ]; then
+            echo "::error::Check Image v16 FAILED, thiếu:$MISSING"
+            exit 1
+          fi
+          echo "✅ Check Image v16 PASS: đủ 10 manager + hash KernelSU-Next"
+
       - name: "📦 Package Raw Kernel Images for HyperOS 4 (.img / dtb)"
         if: success() && matrix.target_os == 'hyperos'
         run: |
