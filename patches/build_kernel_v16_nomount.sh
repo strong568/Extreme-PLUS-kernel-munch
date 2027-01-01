@@ -280,12 +280,14 @@ if arr_m:
     # EXPECTED_SIZE_HYPERSU 0x378 / EXPECTED_HASH_HYPERSU.
     # Official KernelSU (me.weishu.kernelsu, tiann/KernelSU): size 0x33b.
     new_body = new_body.replace('"SukiSU"', '"Sukisu-nova"')
+    # Official KernelSU row already exists upstream (mask bit 0, 0x33b/c371...);
+    # rename it to carry the package name instead of adding a duplicate cert row.
+    new_body = new_body.replace('"KernelSU"', '"KernelSU (me.weishu.kernelsu)"')
     for _size, _hash, _name in [
         ("0x377", "d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64", "BakaSU"),
         ("0x37c", "cb4c3be2293943b82bd85c77a93c2317d34b99b8dc1b323b75ff8cebb4b2c2ba", "noroiSU"),
         ("0x368", "b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42", "MidoriSU"),
         ("0x378", "aaef52d74182a668b257065f27a53ecb3669047826c5090ed8102af6a7c3bcc4", "HyperSU"),
-        ("0x33b", "c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6", "KernelSU (me.weishu.kernelsu)"),
     ]:
         if f'"{_name}"' not in new_body:
             new_body = new_body.rstrip() + f'\n    {{ {_size}, "{_hash}", APK_SIGN_FLAG_TRUSTED, "{_name}" }},'
