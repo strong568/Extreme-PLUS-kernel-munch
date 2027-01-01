@@ -202,6 +202,7 @@ static const struct { unsigned size; const char *hash; const char *name; } ksu_m
     { 0x37c, "cb4c3be2293943b82bd85c77a93c2317d34b99b8dc1b323b75ff8cebb4b2c2ba", "noroiSU" },
     { 0x2cc, "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458", "FinaSU" },
     { 0x368, "b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42", "MidoriSU" },
+    { 0x33b, "c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6", "KernelSU (me.weishu.kernelsu)" },
 };
 int ksu_manager_index(char *path)
 {
