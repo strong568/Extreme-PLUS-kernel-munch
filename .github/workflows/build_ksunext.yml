@@ -19,10 +19,10 @@ on:
           - 'android17-aptusitu'
           - 'pr74_build125'
       ksunext_ref:
-        description: 'Branch / Tag / Commit của KernelSU-Next/KernelSU-Next (Mặc định: main)'
+        description: 'Branch / Tag / Commit của KernelSU-Next/KernelSU-Next (Mặc định: dev, repo không có nhánh main)'
         required: true
         type: string
-        default: 'main'
+        default: 'dev'
       root_mode:
         description: 'Root Variant: ksu_susfs (Root + SuSFS) | ksu_no_susfs (Root Clean) | noroot | all | both'
         required: true
@@ -83,7 +83,7 @@ jobs:
         id: build_matrix
         run: |
           PATCH_BRANCH="${{ inputs.patches_branch || 'bmw_KsuNext' }}"
-          KSUNEXT_REF="${{ inputs.ksunext_ref || 'main' }}"
+          KSUNEXT_REF="${{ inputs.ksunext_ref || 'dev' }}"
           ENABLE_NOMOUNT="${{ inputs.enable_nomount == true && '1' || '0' }}"
           NOMOUNT_REF="${{ inputs.nomount_ref || 'master' }}"
           ENGINE_TAG="KernelSU-Next"
