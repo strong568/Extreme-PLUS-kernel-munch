@@ -263,8 +263,10 @@ jobs:
             # run failure cho 33814 trong khi run success da co 33821)
             local FOUND=0 FOUND_SUCCESS=0 FOUND_FAILURE=0 BEST_VER=-1 BEST_CONCLUSION="" BEST_FILE=""
             while read -r RUN_ID RUN_CONCLUSION; do
-              [ "$FOUND_SUCCESS" -eq 1 ] && [ "$FOUND_FAILURE" -eq 1 ] && break
+              [ "$FOUND_SUCCESS" -eq 1 ] && break
               [ -z "$RUN_ID" ] || [ "$RUN_ID" == "null" ] && continue
+              # Da co failure moi nhat thi chi con cho success dau tien de so version
+              if [ "$FOUND_FAILURE" -eq 1 ] && [ "$RUN_CONCLUSION" != "success" ]; then continue; fi
 
               local ART_JSON
               ART_JSON=$(curl -sL \
