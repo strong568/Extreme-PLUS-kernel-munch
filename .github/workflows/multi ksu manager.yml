@@ -241,11 +241,15 @@ jobs:
             echo "========================================"
             echo "[*] Fetching latest Actions artifact from $REPO..."
 
+            # KHONG loc conclusion=success: nhieu repo (vd KOWX712/KernelSU) run do o job
+            # khac (lkm/ksud) nhung artifact manager van upload du va dung duoc
+            # (KowSU 32818 nam o run failure 52997133434). Lay run completed moi nhat
+            # co artifact manager chua het han va chua apk release that ben trong.
             local RUNS_JSON
             RUNS_JSON=$(curl -sL \
               -H "Authorization: Bearer $GH_TOKEN" \
               -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/${REPO}/actions/runs?status=completed&conclusion=success&per_page=15")
+              "https://api.github.com/repos/${REPO}/actions/runs?status=completed&per_page=30")
 
             local MSG
             MSG=$(echo "$RUNS_JSON" | jq -r '.message // empty' 2>/dev/null)
@@ -255,7 +259,7 @@ jobs:
             fi
 
             local FOUND=0
-            for RUN_ID in $(echo "$RUNS_JSON" | jq -r '.workflow_runs[]? | select(.event != "pull_request") | .id'); do
+            while read -r RUN_ID RUN_CONCLUSION; do
               [ "$FOUND" -eq 1 ] && break
               [ -z "$RUN_ID" ] || [ "$RUN_ID" == "null" ] && continue
 
@@ -263,17 +267,25 @@ jobs:
               ART_JSON=$(curl -sL \
                 -H "Authorization: Bearer $GH_TOKEN" \
                 -H "Accept: application/vnd.github+json" \
-                "https://api.github.com/repos/${REPO}/actions/runs/${RUN_ID}/artifacts")
+                "https://api.github.com/repos/${REPO}/actions/runs/${RUN_ID}/artifacts?per_page=100")
 
-              # Tìm artifact khớp tên manager/apk/ksu và không hết hạn (expired == false)
-              local DL_URL
-              DL_URL=$(echo "$ART_JSON" | jq -r '
-                [ .artifacts[]? | select(.expired == false and (.name | test("manager|apk|ksu|sukisu|finasu"; "i"))) ] 
-                | first | .archive_download_url // empty
-              ')
+              # Artifact chua het han, uu tien dung ten "manager" (tranh manager-gradle),
+              # sau do manager*/apk/ksu, bo artifact gradle/debug
+              local DL_URL ART_NAME
+              DL_URL=""; ART_NAME=""
+              read -r DL_URL ART_NAME <<< "$(echo "$ART_JSON" | jq -r '
+                [ .artifacts[]? | select(.expired == false)
+                  | . + {_p: (if .name == "manager" then 0
+                               elif (.name | test("manager"; "i")) and (.name | test("gradle|debug"; "i") | not) then 1
+                               elif (.name | test("apk|ksu|sukisu|finasu"; "i")) and (.name | test("gradle|debug"; "i") | not) then 2
+                               else 99 end)}
+                  | select(._p < 99) ]
+                | sort_by(._p) | first
+                | if . then "\(.archive_download_url) \(.name)" else empty end
+              ')" || true
 
               if [ -n "$DL_URL" ]; then
-                echo "[*] Found valid artifact in Run ID: $RUN_ID. Downloading..."
+                echo "[*] Found artifact '$ART_NAME' in Run ID: $RUN_ID (conclusion=$RUN_CONCLUSION). Downloading..."
                 local TMP_ZIP="temp_act_$$.zip"
                 local TMP_DIR="ext_act_$$"
 
@@ -287,11 +299,16 @@ jobs:
                   mkdir -p "$TMP_DIR"
                   unzip -q -o "$TMP_ZIP" -d "$TMP_DIR/"
 
-                  # Ưu tiên bản arm64-v8a release, tránh bản debug
+                  # Run do: chi nhan apk release that (manager da build xong moi co),
+                  # khong co thi bo qua run nay lui xuong run cu hon.
+                  # Run xanh: giu cach cu (apk non-debug bat ky ten) de khong mat manager repo khac.
                   local TARGET_APK
-                  TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | grep -iE "arm64-v8a|arm64" | head -n 1)
-                  [ -z "$TARGET_APK" ] && TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | head -n 1)
-                  [ -z "$TARGET_APK" ] && TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | head -n 1)
+                  TARGET_APK=$(find "$TMP_DIR" -type f -iname "*release*.apk" | grep -v -i "debug" | grep -iE "arm64-v8a|arm64" | head -n 1 || true)
+                  [ -z "$TARGET_APK" ] && TARGET_APK=$(find "$TMP_DIR" -type f -iname "*release*.apk" | grep -v -i "debug" | head -n 1 || true)
+                  if [ -z "$TARGET_APK" ] && [ "$RUN_CONCLUSION" = "success" ]; then
+                    TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | grep -iE "arm64-v8a|arm64" | head -n 1 || true)
+                    [ -z "$TARGET_APK" ] && TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | head -n 1 || true)
+                  fi
 
                   if [ -n "$TARGET_APK" ]; then
                     local ORIG_NAME
@@ -301,13 +318,13 @@ jobs:
                     echo "✅ Saved Action APK: apk_output/$FINAL_NAME"
                     FOUND=1
                   else
-                    echo "⚠️ Zip from Run ID $RUN_ID had no .apk inside."
+                    echo "⚠️ Artifact $ART_NAME in Run ID $RUN_ID (conclusion=$RUN_CONCLUSION) had no usable .apk, trying older run."
                   fi
                   rm -rf "$TMP_DIR"
                 fi
                 rm -f "$TMP_ZIP"
               fi
-            done
+            done < <(echo "$RUNS_JSON" | jq -r '.workflow_runs[]? | select(.event != "pull_request") | "\(.id) \(.conclusion // "unknown")"')
 
             if [ "$FOUND" -eq 0 ]; then
               echo "⚠️ No active APK artifact found in recent runs of $REPO"
