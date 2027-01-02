@@ -599,11 +599,11 @@ jobs:
             "LyraVoid/FinaSU"
             "re-noroi/KernelSU"
             "tiann/KernelSU"
-            "KOWX712/KernelSU"
             "KernelSU-Next/KernelSU-Next"
             "Baka-SU/BakaSU"
-            "SukiSU-Ultra/SukiSU-Ultra"
+            "SukiSU-Nova/SukiSU-Nova"
             "5ec1cff/KernelSU"
+            "midori01/KernelSU"
           )
 
           fetch_noroi_action_apk() {
@@ -627,6 +627,37 @@ jobs:
               fi
               rm -rf "noroi_art_$$.zip" "noroi_art_$$_dir"
             fi
+          }
+
+
+          # KowSU (KOWX712/KernelSU) khong co Release nao -> lay APK tu
+          # Actions artifact "manager" cua workflow "Build Manager"
+          # (giong v16/build_ksunext, da lay duoc Action_KowSU_*.apk).
+          fetch_kowsu_action_apk() {
+            local RUN_IDS RUN_ID DL_URL FOUND_APK
+            RUN_IDS=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/KOWX712/KernelSU/actions/runs?status=completed&conclusion=success&per_page=20" \
+              | jq -r '[ .workflow_runs[] | select(.name | test("build manager"; "i")) | .id ] | .[]')
+            for RUN_ID in $RUN_IDS; do
+              DL_URL=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/KOWX712/KernelSU/actions/runs/${RUN_ID}/artifacts?per_page=100" \
+                | jq -r '[ .artifacts[] | select(.expired == false) | select(.name | test("^manager$"; "i")) ] | first | .archive_download_url // empty')
+              [ -z "$DL_URL" ] && continue
+              curl -fLSs -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -o "kowsu_art_$$.zip" "$DL_URL" || continue
+              [ -s "kowsu_art_$$.zip" ] || continue
+              mkdir -p "kowsu_art_$$_dir"
+              unzip -q -o "kowsu_art_$$.zip" -d "kowsu_art_$$_dir/" || true
+              FOUND_APK=$(find "kowsu_art_$$_dir" -type f -name "*.apk" | grep -iE "arm64-v8a|arm64|release" | head -n 1 || true)
+              [ -z "$FOUND_APK" ] && FOUND_APK=$(find "kowsu_art_$$_dir" -type f -name "*.apk" | head -n 1 || true)
+              if [ -n "$FOUND_APK" ]; then
+                cp "$FOUND_APK" "final_release_assets/Action_KowSU_$(basename "$FOUND_APK")"
+                echo "✅ KowSU: Action_KowSU_$(basename "$FOUND_APK") (run ${RUN_ID})"
+                rm -rf "kowsu_art_$$.zip" "kowsu_art_$$_dir"
+                return 0
+              fi
+              rm -rf "kowsu_art_$$.zip" "kowsu_art_$$_dir"
+            done
+            echo "⚠️ KowSU: khong lay duoc APK tu Actions artifact"
           }
 
           for repo in "${REPOS[@]}"; do
@@ -654,11 +685,18 @@ jobs:
                 else
                   curl -fLSs -o "final_release_assets/${OWNER}_${VERSION_TAG}_${RAW_FILE_NAME}" "$APK_URL" || true
                 fi
+              else
+                echo "⚠️ $repo: khong co APK trong Release"
               fi
             ) &
           done
           fetch_noroi_action_apk &
+          fetch_kowsu_action_apk &
           wait
+          echo "📦 Manager APK da fetch:"
+          ls -lh final_release_assets/*.apk 2>/dev/null || echo "⚠️ Khong co APK nao"
+          ls final_release_assets/*.apk 2>/dev/null | grep -qi kowsu || echo "⚠️ Thieu APK KowSU"
+          ls final_release_assets/*.apk 2>/dev/null | grep -qi midori || echo "⚠️ Thieu APK MidoriSU"
 
       - name: "🚀 Publish Release"
         if: steps.check_assets.outputs.HAS_ANY_ASSET == 'true'
