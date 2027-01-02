@@ -307,13 +307,24 @@ jobs:
                   # Run do: chi nhan apk release that (manager da build xong moi co),
                   # khong co thi bo qua run nay lui xuong run cu hon.
                   # Run xanh: giu cach cu (apk non-debug bat ky ten) de khong mat manager repo khac.
-                  local TARGET_APK
-                  TARGET_APK=$(find "$TMP_DIR" -type f -iname "*release*.apk" | grep -v -i "debug" | grep -iE "arm64-v8a|arm64" | head -n 1 || true)
-                  [ -z "$TARGET_APK" ] && TARGET_APK=$(find "$TMP_DIR" -type f -iname "*release*.apk" | grep -v -i "debug" | head -n 1 || true)
-                  if [ -z "$TARGET_APK" ] && [ "$RUN_CONCLUSION" = "success" ]; then
-                    TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | grep -iE "arm64-v8a|arm64" | head -n 1 || true)
-                    [ -z "$TARGET_APK" ] && TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | head -n 1 || true)
+                  # Zip co the chua nhieu apk: chon versionCode cao nhat, khong lay find|head tuy tien
+                  local TARGET_APK="" BEST_APK_VER=-1 APK_LIST
+                  APK_LIST=$(find "$TMP_DIR" -type f -iname "*release*.apk" | grep -v -i "debug" || true)
+                  if [ -z "$APK_LIST" ] && [ "$RUN_CONCLUSION" = "success" ]; then
+                    APK_LIST=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" || true)
                   fi
+                  if echo "$APK_LIST" | grep -qiE "arm64-v8a|arm64"; then
+                    APK_LIST=$(echo "$APK_LIST" | grep -iE "arm64-v8a|arm64" || true)
+                  fi
+                  while IFS= read -r cand; do
+                    [ -z "$cand" ] && continue
+                    cand_ver=$(basename "$cand" | grep -oE '_[0-9]{4,}-release' | head -n 1 | tr -cd '0-9' || true)
+                    [ -z "$cand_ver" ] && cand_ver=0
+                    if [ "$cand_ver" -gt "$BEST_APK_VER" ]; then
+                      BEST_APK_VER="$cand_ver"
+                      TARGET_APK="$cand"
+                    fi
+                  done <<< "$APK_LIST"
 
                   if [ -n "$TARGET_APK" ]; then
                     local ORIG_NAME CAND_VER
