@@ -712,12 +712,21 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p final_release_assets
+          # Chỉ repo CÓ GitHub Release chứa APK mới fetch theo đường này.
+          # KowSU (KOWX712/KernelSU): không có release nào, manager nằm ở
+          # Actions artifact "manager" của workflow "Build Manager"
+          # -> fetch_action_apk ở dưới (giống build_ksunext.yml, bản đã
+          # lấy được Action_KowSU_*.apk ở KsuNext Build #9/#10).
+          # RKSU (rsuntk/KernelSU): không release, không workflow build
+          # manager -> không fetch tự động được.
+          # ReSukiSU: không phát hành Release, cert trùng BakaSU nên APK
+          # BakaSU đã bao phủ. MKSU = 5ec1cff/KernelSU,
+          # Sukisu-nova = SukiSU-Ultra.
           REPOS=(
             "HyperSU-Team/HyperSU"
             "LyraVoid/FinaSU"
             "re-noroi/KernelSU"
             "tiann/KernelSU"
-            "KOWX712/KernelSU"
             "KernelSU-Next/KernelSU-Next"
             "Baka-SU/BakaSU"
             "SukiSU-Ultra/SukiSU-Ultra"
@@ -725,26 +734,47 @@ jobs:
             "midori01/KernelSU"
           )
 
-          fetch_noroi_action_apk() {
-            local RUN_ID
-            RUN_ID=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/re-noroi/KernelSU/actions/runs?status=completed&conclusion=success&per_page=10" | jq -r '([ .workflow_runs[] | select(.name | test("build|manager|ci|apk|release"; "i")) | .id ] | first) // .workflow_runs[0].id // empty')
-            [ -z "$RUN_ID" ] && return 0
+          # Fetch manager APK từ Actions artifact của repo không có Release.
+          # $1=repo $2=label $3=regex tên workflow $4=regex tên artifact
+          # Duyệt các run success gần nhất, bỏ qua run mà artifact đã hết
+          # hạn/không khớp, thay vì chỉ thử run đầu tiên rồi bỏ cuộc.
+          fetch_action_apk() {
+            local REPO="$1" LABEL="$2" WF_RE="$3" ART_RE="$4"
+            local RUN_IDS
+            RUN_IDS=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/actions/runs?status=completed&conclusion=success&per_page=20" | jq -r --arg re "$WF_RE" '[ .workflow_runs[] | select(.name | test($re; "i")) | .id ] | .[]')
+            if [ -z "$RUN_IDS" ]; then
+              echo "⚠️ ${LABEL} (${REPO}): không tìm thấy run success khớp /${WF_RE}/"
+              return 0
+            fi
 
-            local DL_URL
-            DL_URL=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/re-noroi/KernelSU/actions/runs/${RUN_ID}/artifacts" | jq -r '[ .artifacts[] | select(.name | test("manager|apk|noroi|ksu"; "i")) ] | first | .archive_download_url // empty')
-            [ -z "$DL_URL" ] && return 0
+            local RUN_ID DL_URL=""
+            for RUN_ID in $RUN_IDS; do
+              DL_URL=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/actions/runs/${RUN_ID}/artifacts?per_page=100" | jq -r --arg re "$ART_RE" '[ .artifacts[] | select(.expired == false) | select(.name | test($re; "i")) ] | first | .archive_download_url // empty')
+              [ -n "$DL_URL" ] && break
+              echo "⚠️ ${LABEL} (${REPO}): run ${RUN_ID} không có artifact khớp /${ART_RE}/ còn hạn, thử run cũ hơn"
+            done
+            if [ -z "$DL_URL" ]; then
+              echo "⚠️ ${LABEL} (${REPO}): không run nào có artifact khớp /${ART_RE}/ còn hạn"
+              return 0
+            fi
 
-            curl -fLSs -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -o "noroi_art_$$.zip" "$DL_URL" || true
-            if [ -s "noroi_art_$$.zip" ]; then
-              mkdir -p "noroi_art_$$_dir"
-              unzip -q -o "noroi_art_$$.zip" -d "noroi_art_$$_dir/" || true
+            local TMP_ZIP="action_art_${LABEL}_$$.zip" TMP_DIR="action_art_${LABEL}_$$_dir"
+            curl -fLSs -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -o "$TMP_ZIP" "$DL_URL" || true
+            if [ -s "$TMP_ZIP" ]; then
+              mkdir -p "$TMP_DIR"
+              unzip -q -o "$TMP_ZIP" -d "$TMP_DIR/" || true
               local FOUND_APK
-              FOUND_APK=$(find "noroi_art_$$_dir" -type f -name "*.apk" | grep -iE "arm64-v8a|arm64|release" | head -n 1 || true)
-              [ -z "$FOUND_APK" ] && FOUND_APK=$(find "noroi_art_$$_dir" -type f -name "*.apk" | head -n 1 || true)
+              FOUND_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -iE "arm64-v8a|arm64|release" | head -n 1 || true)
+              [ -z "$FOUND_APK" ] && FOUND_APK=$(find "$TMP_DIR" -type f -name "*.apk" | head -n 1 || true)
               if [ -n "$FOUND_APK" ]; then
-                cp "$FOUND_APK" "final_release_assets/Action_noroiSU_$(basename "$FOUND_APK")"
+                cp "$FOUND_APK" "final_release_assets/Action_${LABEL}_$(basename "$FOUND_APK")"
+                echo "✅ ${LABEL}: Action_${LABEL}_$(basename "$FOUND_APK") (run ${RUN_ID})"
+              else
+                echo "⚠️ ${LABEL} (${REPO}): artifact run ${RUN_ID} không chứa APK"
               fi
-              rm -rf "noroi_art_$$.zip" "noroi_art_$$_dir"
+              rm -rf "$TMP_ZIP" "$TMP_DIR"
+            else
+              echo "⚠️ ${LABEL} (${REPO}): tải artifact run ${RUN_ID} thất bại"
             fi
           }
 
@@ -769,15 +799,30 @@ jobs:
               VERSION_TAG=$(echo "$ASSET_INFO" | jq -r '.tag // empty')
               if [ -n "$APK_URL" ]; then
                 if [ "$repo" = "re-noroi/KernelSU" ]; then
-                  curl -fLSs -o "final_release_assets/Release_noroiSU_${VERSION_TAG}_${RAW_FILE_NAME}" "$APK_URL" || true
+                  OUT="final_release_assets/Release_noroiSU_${VERSION_TAG}_${RAW_FILE_NAME}"
                 else
-                  curl -fLSs -o "final_release_assets/${OWNER}_${VERSION_TAG}_${RAW_FILE_NAME}" "$APK_URL" || true
+                  OUT="final_release_assets/${OWNER}_${VERSION_TAG}_${RAW_FILE_NAME}"
                 fi
+                if curl -fLSs -o "$OUT" "$APK_URL" && [ -s "$OUT" ]; then
+                  echo "✅ ${repo}: $(basename "$OUT")"
+                else
+                  echo "⚠️ ${repo}: tải APK ${RAW_FILE_NAME} thất bại"
+                  rm -f "$OUT"
+                fi
+              else
+                echo "⚠️ ${repo}: không tìm thấy APK trong releases"
               fi
             ) &
           done
-          fetch_noroi_action_apk &
+          fetch_action_apk "re-noroi/KernelSU" "noroiSU" "build|manager|ci|apk|release" "manager|apk|noroi|ksu" &
+          fetch_action_apk "KOWX712/KernelSU" "KowSU" "build manager" "^manager$" &
           wait
+          echo "--- Manager APK đã fetch ---"
+          ls -lh final_release_assets/*.apk 2>/dev/null || echo "(không có APK nào)"
+          {
+            echo "### Manager APK đã fetch"
+            ls final_release_assets/*.apk 2>/dev/null | sed 's|^final_release_assets/|- |' || echo "- (không có APK nào)"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: "🚀 Publish Release"
         if: steps.check_assets.outputs.HAS_ANY_ASSET == 'true'
