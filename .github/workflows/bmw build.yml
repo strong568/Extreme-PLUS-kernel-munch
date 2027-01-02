@@ -235,7 +235,7 @@ jobs:
           # 2. Lấy BakaSU Actions (Main, PR, ReSukiSU)
           echo "========================================"
           echo "[*] Fetching Actions Runs from Baka-SU/BakaSU..."
-          BAKA_RUNS_JSON=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/Baka-SU/BakaSU/actions/runs?status=completed&conclusion=success&per_page=30")
+          BAKA_RUNS_JSON=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/Baka-SU/BakaSU/actions/runs?status=completed&per_page=30")
           
           BAKASU_PR_RUN_ID=$(echo "$BAKA_RUNS_JSON" | jq -r '[ .workflow_runs[] | select( ((.event == "pull_request") or (.head_branch | test("pr|pull"; "i")) or (.display_title | test("pr|pull request"; "i"))) and (.name | test("build.*manager|manager|ci"; "i")) ) ] | first | .id // empty')
           RESUKISU_RUN_ID=$(echo "$BAKA_RUNS_JSON" | jq -r '[ .workflow_runs[] | select( ((.head_branch | test("resuki"; "i")) or (.name | test("resuki"; "i")) or (.display_title | test("resuki"; "i"))) and (.name | test("build.*manager|manager|ci"; "i")) ) ] | first | .id // empty')
@@ -247,17 +247,17 @@ jobs:
 
           # 3. Lấy SukiSU-Ultra Actions
           echo "========================================"
-          SUKI_RUN_ID=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/SukiSU-Nova/SukiSU-Nova/actions/runs?status=completed&conclusion=success&per_page=5" | jq -r '( [ .workflow_runs[] | select(.name | test("build|manager|ci"; "i")) | .id ] | first ) // .workflow_runs[0].id // empty')
+          SUKI_RUN_ID=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/SukiSU-Nova/SukiSU-Nova/actions/runs?status=completed&per_page=30" | jq -r '( [ .workflow_runs[] | select(.name | test("build|manager|ci"; "i")) | .id ] | first ) // .workflow_runs[0].id // empty')
           fetch_action_apk "$SUKI_RUN_ID" "SukiSU-Nova/SukiSU-Nova" "Action_SukiSU"
 
           # 4. Lấy KOWX712 Actions (Được tinh chỉnh để ưu tiên tìm Manager build)
           echo "========================================"
-          KOWX_RUN_ID=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/KOWX712/KernelSU/actions/runs?status=completed&conclusion=success&per_page=10" | jq -r '( [ .workflow_runs[] | select(.name | test("build|manager|ci"; "i")) | .id ] | first ) // .workflow_runs[0].id // empty')
+          KOWX_RUN_ID=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/KOWX712/KernelSU/actions/runs?status=completed&per_page=30" | jq -r '( [ .workflow_runs[] | select(.name | test("build|manager|ci"; "i")) | .id ] | first ) // .workflow_runs[0].id // empty')
           fetch_action_apk "$KOWX_RUN_ID" "KOWX712/KernelSU" "Action_KOWX712"
 
           # 5. Lấy midori01 Actions
           echo "========================================"
-          MIDORI_RUN_ID=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/midori01/KernelSU/actions/runs?status=completed&conclusion=success&per_page=10" | jq -r '( [ .workflow_runs[] | select(.name | test("build|manager|ci"; "i")) | .id ] | first ) // .workflow_runs[0].id // empty')
+          MIDORI_RUN_ID=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/midori01/KernelSU/actions/runs?status=completed&per_page=30" | jq -r '( [ .workflow_runs[] | select(.name | test("build|manager|ci"; "i")) | .id ] | first ) // .workflow_runs[0].id // empty')
           fetch_action_apk "$MIDORI_RUN_ID" "midori01/KernelSU" "Action_midori01"
 
       - name: "📦 Upload Build Artifacts (Backup)"

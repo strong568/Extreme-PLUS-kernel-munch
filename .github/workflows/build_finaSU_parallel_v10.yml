@@ -611,33 +611,94 @@ jobs:
           }
 
           fetch_generic_action_apk() {
-            local REPO="$1"
-            local PREFIX="$2"
-            local ART_FILTER="$3"
-            local TMP_ID="${PREFIX}_$$"
-
-            local RUN_ID
-            RUN_ID=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/actions/runs?status=completed&conclusion=success&per_page=10" | jq -r '([ .workflow_runs[] | select(.name | test("build|manager|ci|apk"; "i")) | .id ] | first) // .workflow_runs[0].id // empty')
-            [ -z "$RUN_ID" ] && return 0
-
-            local DL_URL
-            DL_URL=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/actions/runs/${RUN_ID}/artifacts" | jq -r --arg flt "$ART_FILTER" '[ .artifacts[] | select(.name | test($flt; "i")) ] | first | .archive_download_url // empty')
-
-            if [ -n "$DL_URL" ]; then
-              curl -fLSs -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -o "${TMP_ID}.zip" "$DL_URL" || true
-              if [ -s "${TMP_ID}.zip" ]; then
-                mkdir -p "${TMP_ID}_dir"
-                unzip -q -o "${TMP_ID}.zip" -d "${TMP_ID}_dir/" || true
-                local FOUND_APK
-                FOUND_APK=$(find "${TMP_ID}_dir" -type f -name "*.apk" | grep -iE "arm64-v8a|arm64|release" | head -n 1 || true)
-                [ -z "$FOUND_APK" ] && FOUND_APK=$(find "${TMP_ID}_dir" -type f -name "*.apk" | head -n 1 || true)
-
-                if [ -n "$FOUND_APK" ]; then
-                  cp "$FOUND_APK" "final_release_assets/${PREFIX}_$(basename "$FOUND_APK")"
-                fi
-                rm -rf "${TMP_ID}.zip" "${TMP_ID}_dir"
-              fi
+          local REPO="$1" LABEL="$2" ART_RE="$3" WF_RE="build|manager|ci|apk"
+            # Logic fetch manager chuan (tu multi ksu manager #16, lay duoc KowSU 32818):
+            # KHONG loc conclusion=success -- run do o job khac (lkm/ksud) van co the
+            # upload artifact manager dung duoc (vd KOWX712 run failure 52997133434).
+            # Soi run completed moi nhat (xanh + do), artifact chua het han, chi nhan
+            # apk release that o run do; lay ca ung vien success + failure roi so
+            # versionCode trong ten apk, giu ban cao hon (run do moi hon chua chac
+            # code moi hon, vd KernelSU-Next failure 33814 < success 33821).
+            local RUNS_JSON
+            RUNS_JSON=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/actions/runs?status=completed&per_page=30" || true)
+            local MSG
+            MSG=$(echo "$RUNS_JSON" | jq -r '.message // empty' 2>/dev/null || true)
+            if [ -n "$MSG" ]; then
+              echo "⚠️ ${LABEL} (${REPO}): bo qua Actions (API: $MSG)"
+              return 0
             fi
+            local FOUND=0 FOUND_SUCCESS=0 FOUND_FAILURE=0 BEST_VER=-1 BEST_CONCLUSION="" BEST_FILE=""
+            local RUN_ID RUN_CONCLUSION
+            while read -r RUN_ID RUN_CONCLUSION; do
+              [ "$FOUND_SUCCESS" -eq 1 ] && break
+              [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ] && continue
+              if [ "$FOUND_FAILURE" -eq 1 ] && [ "$RUN_CONCLUSION" != "success" ]; then continue; fi
+              local ART_JSON DL_URL ART_NAME
+              ART_JSON=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/actions/runs/${RUN_ID}/artifacts?per_page=100" || true)
+              DL_URL=""; ART_NAME=""
+              read -r DL_URL ART_NAME <<< "$(echo "$ART_JSON" | jq -r --arg re "$ART_RE" '
+                [ .artifacts[]? | select(.expired == false)
+                  | . + {_p: (if .name == "manager" then 0
+                               elif ($re != "" and (.name | test($re; "i"))) and (.name | test("gradle|debug"; "i") | not) then 1
+                               elif ($re == "" and (.name | test("manager|apk|ksu|sukisu|finasu|midori"; "i"))) and (.name | test("gradle|debug"; "i") | not) then 1
+                               else 99 end)}
+                  | select(._p < 99) ]
+                | sort_by(._p) | first
+                | if . then "\(.archive_download_url) \(.name)" else empty end
+              ' 2>/dev/null)" || true
+              [ -z "$DL_URL" ] && continue
+              echo "[*] ${LABEL}: artifact '$ART_NAME' run $RUN_ID (conclusion=$RUN_CONCLUSION)"
+              local TMP_ZIP="temp_act_${LABEL}_$$.zip" TMP_DIR="temp_act_${LABEL}_$$_dir"
+              curl -fLSs -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -o "$TMP_ZIP" "$DL_URL" || true
+              if [ -s "$TMP_ZIP" ]; then
+                mkdir -p "$TMP_DIR"
+                unzip -q -o "$TMP_ZIP" -d "$TMP_DIR/" || true
+                local TARGET_APK="" BEST_APK_VER=-1 APK_LIST cand cand_ver
+                APK_LIST=$(find "$TMP_DIR" -type f -iname "*release*.apk" | grep -v -i "debug" || true)
+                if [ -z "$APK_LIST" ] && [ "$RUN_CONCLUSION" = "success" ]; then
+                  APK_LIST=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" || true)
+                fi
+                if echo "$APK_LIST" | grep -qiE "arm64-v8a|arm64"; then
+                  APK_LIST=$(echo "$APK_LIST" | grep -iE "arm64-v8a|arm64" || true)
+                fi
+                while IFS= read -r cand; do
+                  [ -z "$cand" ] && continue
+                  cand_ver=$(basename "$cand" | grep -oE '_[0-9]{4,}-release' | head -n 1 | tr -cd '0-9' || true)
+                  [ -z "$cand_ver" ] && cand_ver=0
+                  if [ "$cand_ver" -gt "$BEST_APK_VER" ]; then
+                    BEST_APK_VER="$cand_ver"; TARGET_APK="$cand"
+                  fi
+                done <<< "$APK_LIST"
+                if [ -n "$TARGET_APK" ]; then
+                  local ORIG_NAME CAND_VER
+                  ORIG_NAME=$(basename "$TARGET_APK")
+                  CAND_VER=$(echo "$ORIG_NAME" | grep -oE '_[0-9]{4,}-release' | head -n 1 | tr -cd '0-9' || true)
+                  [ -z "$CAND_VER" ] && CAND_VER=$(echo "$ORIG_NAME" | grep -oE '_[0-9]{4,}([-.]|$)' | tail -n 1 | tr -cd '0-9' || true)
+                  [ -z "$CAND_VER" ] && CAND_VER=0
+                  echo "[*] ${LABEL}: ung vien $ORIG_NAME (versionCode=$CAND_VER, conclusion=$RUN_CONCLUSION, run=$RUN_ID)"
+                  if [ "$CAND_VER" -gt "$BEST_VER" ] || { [ "$CAND_VER" -eq "$BEST_VER" ] && [ "$RUN_CONCLUSION" = "success" ] && [ "$BEST_CONCLUSION" != "success" ]; }; then
+                    [ -n "$BEST_FILE" ] && rm -f "final_release_assets/$BEST_FILE"
+                    BEST_FILE="${LABEL}_${ORIG_NAME}"
+                    mkdir -p "final_release_assets"
+                    cp "$TARGET_APK" "final_release_assets/$BEST_FILE"
+                    BEST_VER="$CAND_VER"; BEST_CONCLUSION="$RUN_CONCLUSION"
+                    echo "✅ ${LABEL}: final_release_assets/$BEST_FILE (run $RUN_ID, conclusion=$RUN_CONCLUSION)"
+                  else
+                    echo "[*] ${LABEL}: giu ban da luu $BEST_FILE (versionCode=$BEST_VER)"
+                  fi
+                  FOUND=1
+                  if [ "$RUN_CONCLUSION" = "success" ]; then FOUND_SUCCESS=1; else FOUND_FAILURE=1; fi
+                else
+                  echo "⚠️ ${LABEL}: artifact run $RUN_ID (conclusion=$RUN_CONCLUSION) khong co apk release dung duoc, thu run cu hon"
+                fi
+                rm -rf "$TMP_DIR"
+              fi
+              rm -f "$TMP_ZIP"
+            done < <(echo "$RUNS_JSON" | jq -r --arg re "$WF_RE" '.workflow_runs[]? | select(.event != "pull_request") | select(.name | test($re; "i")) | "\(.id) \(.conclusion // "unknown")"' 2>/dev/null || true)
+            if [ "$FOUND" -eq 0 ]; then
+              echo "⚠️ ${LABEL} (${REPO}): khong run completed nao co artifact manager chua het han chua apk dung duoc"
+            fi
+            return 0
           }
 
           for repo in "${REPOS[@]}"; do

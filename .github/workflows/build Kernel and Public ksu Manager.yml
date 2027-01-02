@@ -237,7 +237,7 @@ jobs:
           BAKA_RUNS_JSON=$(curl -sL \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/Baka-SU/BakaSU/actions/runs?status=completed&conclusion=success&per_page=30")
+            "https://api.github.com/repos/Baka-SU/BakaSU/actions/runs?status=completed&per_page=30")
 
           BAKASU_PR_RUN_ID=$(echo "$BAKA_RUNS_JSON" | jq -r '
             [ .workflow_runs[]? | select(
@@ -327,7 +327,7 @@ jobs:
           SUKI_RUN_ID=$(curl -sL \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/SukiSU-Nova/SukiSU-Nova/actions/runs?status=completed&conclusion=success&per_page=5" \
+            "https://api.github.com/repos/SukiSU-Nova/SukiSU-Nova/actions/runs?status=completed&per_page=30" \
             | jq -r '
               ( [ .workflow_runs[]? | select(.name | test("build|manager|ci"; "i")) | .id ] | first ) //
               .workflow_runs[0].id // empty
@@ -377,7 +377,7 @@ jobs:
           KOWX_RUN_ID=$(curl -sL \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/KOWX712/KernelSU/actions/runs?status=completed&conclusion=success&per_page=1" \
+            "https://api.github.com/repos/KOWX712/KernelSU/actions/runs?status=completed&per_page=30" \
             | jq -r '.workflow_runs[0].id // empty')
 
           if [ -n "$KOWX_RUN_ID" ]; then
