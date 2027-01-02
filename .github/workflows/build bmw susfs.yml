@@ -226,8 +226,8 @@ jobs:
             "rsuntk/KernelSU"
             "tiann/KernelSU"
             "Baka-SU/BakaSU"
-            "SukiSU-Ultra/SukiSU-Ultra"
-            "backslashxx/KernelSU"
+            "SukiSU-Nova/SukiSU-Nova"
+            "RexxSU/KernelSU"
             "KernelSU-Next/KernelSU-Next"
             "midori01/KernelSU"
             "LyraVoid/FinaSU"
@@ -274,7 +274,7 @@ jobs:
             VERSION_TAG=$(echo "$ASSET_INFO" | jq -r '.tag // empty')
 
             if [ -n "$APK_URL" ]; then
-              if [[ "$repo" == "SukiSU-Ultra/SukiSU-Ultra" ]]; then
+              if [[ "$repo" == "SukiSU-Nova/SukiSU-Nova" ]]; then
                 FILE_NAME="Release_SukiSU_${RAW_FILE_NAME}"
               elif [[ "$repo" == "KernelSU-Next/KernelSU-Next" ]]; then
                 FILE_NAME="KernelSU_Next_Manager_${VERSION_TAG}.apk"
@@ -422,7 +422,7 @@ jobs:
           done
 
           fetch_bakasu_all_actions &
-          fetch_generic_action_apk "SukiSU-Ultra/SukiSU-Ultra" "Action_SukiSU"   "manager|apk|sukisu" &
+          fetch_generic_action_apk "SukiSU-Nova/SukiSU-Nova" "Action_SukiSU"   "manager|apk|sukisu" &
           fetch_generic_action_apk "KOWX712/KernelSU"          "KOWX"            "manager|apk" &
           fetch_generic_action_apk "midori01/KernelSU"         "Action_midori01" "manager|apk|ksu" &
           fetch_generic_action_apk "LyraVoid/FinaSU"           "Action_FinaSU"   "manager|apk|finasu" &
