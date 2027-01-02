@@ -549,10 +549,10 @@ jobs:
             "KOWX712/KernelSU"
             "KernelSU-Next/KernelSU-Next"
             "Baka-SU/BakaSU"
-            "SukiSU-Ultra/SukiSU-Ultra"
+            "SukiSU-Nova/SukiSU-Nova"
             "5ec1cff/KernelSU"
             "rsuntk/KernelSU"
-            "backslashxx/KernelSU"
+            "RexxSU/KernelSU"
             "midori01/KernelSU"
           )
 
@@ -595,13 +595,13 @@ jobs:
 
             if [ -n "$APK_URL" ]; then
               case "$repo" in
-                "SukiSU-Ultra/SukiSU-Ultra") FILE_NAME="Release_SukiSU_${RAW_FILE_NAME}" ;;
+                "SukiSU-Nova/SukiSU-Nova") FILE_NAME="Release_SukiSU_${RAW_FILE_NAME}" ;;
                 "KernelSU-Next/KernelSU-Next") FILE_NAME="KernelSU_Next_Manager_${VERSION_TAG}.apk" ;;
                 "midori01/KernelSU") FILE_NAME="Release_midori01_${RAW_FILE_NAME}" ;;
                 "LyraVoid/FinaSU") FILE_NAME="Release_FinaSU_${RAW_FILE_NAME}" ;;
                 "5ec1cff/KernelSU") FILE_NAME="Release_MKSU_${VERSION_TAG}_${RAW_FILE_NAME}" ;;
                 "rsuntk/KernelSU") FILE_NAME="Release_RKSU_${VERSION_TAG}_${RAW_FILE_NAME}" ;;
-                "backslashxx/KernelSU") FILE_NAME="Release_xxKSU_${VERSION_TAG}_${RAW_FILE_NAME}" ;;
+                "RexxSU/KernelSU") FILE_NAME="Release_xxKSU_${VERSION_TAG}_${RAW_FILE_NAME}" ;;
                 "KOWX712/KernelSU") FILE_NAME="Release_KowSU_${VERSION_TAG}_${RAW_FILE_NAME}" ;;
                 *) FILE_NAME="${OWNER}_Manager_${VERSION_TAG}.apk" ;;
               esac
@@ -646,11 +646,11 @@ jobs:
 
           fetch_generic_action_apk "LyraVoid/FinaSU"           "Action_FinaSU"    "manager|apk|finasu" &
           fetch_generic_action_apk "tiann/KernelSU"            "Action_KernelSU"  "manager|apk|ksu" &
-          fetch_generic_action_apk "SukiSU-Ultra/SukiSU-Ultra" "Action_SukiSU"    "manager|apk|sukisu" &
+          fetch_generic_action_apk "SukiSU-Nova/SukiSU-Nova" "Action_SukiSU"    "manager|apk|sukisu" &
           fetch_generic_action_apk "KOWX712/KernelSU"          "Action_KowSU"     "manager|apk|kowsu" &
           fetch_generic_action_apk "KernelSU-Next/KernelSU-Next" "Action_KSUNext" "manager|apk|next" &
           fetch_generic_action_apk "5ec1cff/KernelSU"          "Action_MKSU"      "manager|apk|mksu" &
-          fetch_generic_action_apk "backslashxx/KernelSU"      "Action_xxKSU"     "manager|apk|xxksu" &
+          fetch_generic_action_apk "RexxSU/KernelSU"      "Action_xxKSU"     "manager|apk|xxksu" &
           fetch_generic_action_apk "midori01/KernelSU"         "Action_midori01"  "manager|apk|ksu" &
 
           wait
