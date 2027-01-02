@@ -151,8 +151,8 @@ jobs:
             "rsuntk/KernelSU"
             "tiann/KernelSU"
             "Baka-SU/BakaSU"
-            "SukiSU-Ultra/SukiSU-Ultra"
-            "backslashxx/KernelSU"
+            "SukiSU-Nova/SukiSU-Nova"
+            "RexxSU/KernelSU"
             "KernelSU-Next/KernelSU-Next"
             "midori01/KernelSU"
           )
@@ -185,7 +185,7 @@ jobs:
             VERSION_TAG=$(echo "$ASSET_INFO" | jq -r '.tag // empty')
 
             if [ -n "$APK_URL" ]; then
-              if [[ "$repo" == "SukiSU-Ultra/SukiSU-Ultra" ]]; then
+              if [[ "$repo" == "SukiSU-Nova/SukiSU-Nova" ]]; then
                 FILE_NAME="Release_SukiSU_${RAW_FILE_NAME}"
               elif [[ "$repo" == "KernelSU-Next/KernelSU-Next" ]]; then
                 FILE_NAME="KernelSU_Next_Manager_${VERSION_TAG}.apk"
@@ -247,8 +247,8 @@ jobs:
 
           # 3. Lấy SukiSU-Ultra Actions
           echo "========================================"
-          SUKI_RUN_ID=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/SukiSU-Ultra/SukiSU-Ultra/actions/runs?status=completed&conclusion=success&per_page=5" | jq -r '( [ .workflow_runs[] | select(.name | test("build|manager|ci"; "i")) | .id ] | first ) // .workflow_runs[0].id // empty')
-          fetch_action_apk "$SUKI_RUN_ID" "SukiSU-Ultra/SukiSU-Ultra" "Action_SukiSU"
+          SUKI_RUN_ID=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/SukiSU-Nova/SukiSU-Nova/actions/runs?status=completed&conclusion=success&per_page=5" | jq -r '( [ .workflow_runs[] | select(.name | test("build|manager|ci"; "i")) | .id ] | first ) // .workflow_runs[0].id // empty')
+          fetch_action_apk "$SUKI_RUN_ID" "SukiSU-Nova/SukiSU-Nova" "Action_SukiSU"
 
           # 4. Lấy KOWX712 Actions (Được tinh chỉnh để ưu tiên tìm Manager build)
           echo "========================================"
