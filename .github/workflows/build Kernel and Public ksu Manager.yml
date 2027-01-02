@@ -139,8 +139,8 @@ jobs:
             "rsuntk/KernelSU"
             "tiann/KernelSU"
             "Baka-SU/BakaSU"
-            "SukiSU-Ultra/SukiSU-Ultra"
-            "backslashxx/KernelSU"
+            "SukiSU-Nova/SukiSU-Nova"
+            "RexxSU/KernelSU"
             "KernelSU-Next/KernelSU-Next"
           )
 
@@ -213,7 +213,7 @@ jobs:
             VERSION_TAG=$(echo "$ASSET_INFO" | jq -r '.tag // empty')
 
             if [ -n "$APK_URL" ]; then
-              if [[ "$repo" == "SukiSU-Ultra/SukiSU-Ultra" ]]; then
+              if [[ "$repo" == "SukiSU-Nova/SukiSU-Nova" ]]; then
                 FILE_NAME="Release_SukiSU_${RAW_FILE_NAME}"
               elif [[ "$repo" == "KernelSU-Next/KernelSU-Next" ]]; then
                 FILE_NAME="KernelSU_Next_Manager_${VERSION_TAG}.apk"
@@ -322,12 +322,12 @@ jobs:
           # 3. Lấy APK mới nhất từ SukiSU-Ultra Actions Artifacts (Chỉ ARM64)
           # ----------------------------------------------------
           echo "========================================"
-          echo "[*] Fetching latest artifact from SukiSU-Ultra/SukiSU-Ultra actions..."
+          echo "[*] Fetching latest artifact from SukiSU-Nova/SukiSU-Nova actions..."
 
           SUKI_RUN_ID=$(curl -sL \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/SukiSU-Ultra/SukiSU-Ultra/actions/runs?status=completed&conclusion=success&per_page=5" \
+            "https://api.github.com/repos/SukiSU-Nova/SukiSU-Nova/actions/runs?status=completed&conclusion=success&per_page=5" \
             | jq -r '
               ( [ .workflow_runs[]? | select(.name | test("build|manager|ci"; "i")) | .id ] | first ) //
               .workflow_runs[0].id // empty
@@ -337,7 +337,7 @@ jobs:
             SUKI_ARTIFACTS=$(curl -sL \
               -H "Authorization: Bearer $GH_TOKEN" \
               -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/SukiSU-Ultra/SukiSU-Ultra/actions/runs/${SUKI_RUN_ID}/artifacts")
+              "https://api.github.com/repos/SukiSU-Nova/SukiSU-Nova/actions/runs/${SUKI_RUN_ID}/artifacts")
 
             SUKI_DL_URL=$(echo "$SUKI_ARTIFACTS" | jq -r '
               [ .artifacts[]? | select(.name | test("manager|apk|sukisu"; "i")) ] | first | .archive_download_url // empty
@@ -469,8 +469,8 @@ jobs:
             - **Official:** `tiann/KernelSU` (`me.weishu.kernelsu`)
             - **Rissu / SuSFS:** `rsuntk/KernelSU`
             - **ReSukiSU & BakaSU (Release + CI ARM64):** `Baka-SU/BakaSU` (`org.resukisu.resukisu`, `org.bakasu.bakasu`)
-            - **SukiSU-Ultra (Release + CI ARM64):** `SukiSU-Ultra/SukiSU-Ultra` (`com.sukisu.ultra`)
-            - **Backslashxx:** `backslashxx/KernelSU`
+            - **SukiSU-Ultra (Release + CI ARM64):** `SukiSU-Nova/SukiSU-Nova` (`com.sukisu.ultra`)
+            - **Backslashxx:** `RexxSU/KernelSU`
             - **KernelSU-Next:** `KernelSU-Next/KernelSU-Next`
             - **KOWX712:** `KOWX712/KernelSU` (`com.kowx712.supermanager`)
           files: |
