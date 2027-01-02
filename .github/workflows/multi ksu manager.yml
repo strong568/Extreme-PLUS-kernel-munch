@@ -26,11 +26,14 @@ jobs:
             "rsuntk/KernelSU"
             "tiann/KernelSU"
             "Baka-SU/BakaSU"
-            "SukiSU-Ultra/SukiSU-Ultra"
-            "backslashxx/KernelSU"
+            "SukiSU-Nova/SukiSU-Nova"
+            "RexxSU/KernelSU"
             "KernelSU-Next/KernelSU-Next"
             "midori01/KernelSU"
             "LyraVoid/FinaSU"
+            "HyperSU-Team/HyperSU"
+            "re-noroi/KernelSU"
+            "5ec1cff/KernelSU"
           )
 
           # ----------------------------------------------------
@@ -110,7 +113,7 @@ jobs:
             VERSION_TAG=$(echo "$ASSET_INFO" | jq -r '.tag // empty')
 
             if [ -n "$APK_URL" ]; then
-              if [[ "$repo" == "SukiSU-Ultra/SukiSU-Ultra" ]]; then
+              if [[ "$repo" == "SukiSU-Nova/SukiSU-Nova" ]]; then
                 FILE_NAME="Release_SukiSU_${RAW_FILE_NAME}"
               elif [[ "$repo" == "KernelSU-Next/KernelSU-Next" ]]; then
                 FILE_NAME="Release_KernelSU_Next_${VERSION_TAG}.apk"
@@ -315,12 +318,15 @@ jobs:
           ACTION_REPOS=(
             "tiann/KernelSU:tiann"
             "rsuntk/KernelSU:rsuntk"
-            "SukiSU-Ultra/SukiSU-Ultra:SukiSU"
-            "backslashxx/KernelSU:backslashxx"
+            "SukiSU-Nova/SukiSU-Nova:SukiSU"
+            "RexxSU/KernelSU:RexxSU"
             "KernelSU-Next/KernelSU-Next:KernelSU_Next"
             "KOWX712/KernelSU:KOWX"
             "midori01/KernelSU:midori01"
             "LyraVoid/FinaSU:FinaSU"
+            "HyperSU-Team/HyperSU:HyperSU"
+            "re-noroi/KernelSU:noroiSU"
+            "5ec1cff/KernelSU:MKSU"
           )
 
           for entry in "${ACTION_REPOS[@]}"; do
@@ -364,12 +370,16 @@ jobs:
             - **Official:** `tiann/KernelSU` (Release & CI)
             - **Rissu / SuSFS:** `rsuntk/KernelSU` (Release & CI)
             - **BakaSU / ReSukiSU / Spoofed:** `Baka-SU/BakaSU` (Release & CI)
-            - **SukiSU-Ultra:** `SukiSU-Ultra/SukiSU-Ultra` (Release & CI)
-            - **Backslashxx:** `backslashxx/KernelSU` (Release & CI)
+            - **SukiSU-Nova:** `SukiSU-Nova/SukiSU-Nova` (Release & CI)
+            - **RexxSU (xxKSU ke thua):** `RexxSU/KernelSU` (Release & CI)
             - **KernelSU-Next:** `KernelSU-Next/KernelSU-Next` (Release & CI)
             - **KOWX712:** `KOWX712/KernelSU` (CI)
             - **Midori01:** `midori01/KernelSU` (Release & CI)
             - **FinaSU:** `LyraVoid/FinaSU` (Release & CI)
+            - **HyperSU:** `HyperSU-Team/HyperSU` (Release & CI)
+            - **noroiSU:** `re-noroi/KernelSU` (Release & CI)
+            - **MKSU:** `5ec1cff/KernelSU` (Release & CI)
+            - **KowSU:** `KOWX712/KernelSU` (chi CI artifact, khong co Release)
           files: apk_output/*.apk
           draft: false
           prerelease: false
