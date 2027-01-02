@@ -14,10 +14,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "[*] Contacting GitHub API for Manager APK..."
+          # KOWX712 (KowSU) va rsuntk (RKSU) khong co Release nao;
+          # ReSukiSU da doi ten thanh Baka-SU/BakaSU.
           REPOS=(
-            "KOWX712/KernelSU"
-            "ReSukiSU/ReSukiSU"
-            "rsuntk/KernelSU"
+            "Baka-SU/BakaSU"
             "tiann/KernelSU"
           )
           APK_URL=""
